@@ -31,6 +31,20 @@ velvet-align --audio "Defying Gravity.m4a" --title "Defying Gravity" --artist "I
 - **Identity.** Read from the file's tags (ISRC, MusicBrainz recording ID, barcode; needs `mutagen`), plus the Chromaprint fingerprint. Pass `--musicbrainz-dsn` to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.
 - **Works.** Medleys and covers can be given with `--work "title=Bring Him Home,kind=medley,start=0,end=105"`. Repeat it for each work. A mashup (overlapping works) is shown with attribution only.
 
+## A night's set
+
+`--folder` times every audio file in a folder and its subfolders, one after another, loading the models once. Songs already timed with the same words and model are skipped, so the Mac can run it again as files arrive.
+
+```sh
+velvet-align --folder ~/Music/Tonight --dry-run                       # what would be timed
+velvet-align --folder ~/Music/Tonight
+velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv" --missing "to buy.csv"
+```
+
+- **Songs.** Each file's title, artist and ISRC come from its tags, else its name (`Artist - Title`, a leading track number dropped). A Spotify track ID anywhere in the name is used too.
+- **Playlist.** `--playlist` times only that playlist's tracks, in its order, with Spotify's names and track IDs, so Velvet Display finds the timing for the song Spotify is playing and shares it with other venues. It reads an Exportify CSV (`Track URI`, `Track Name`, `Artist Name(s)`, `ISRC`), a JSON track list (`spotifyTrackId`, `title`, `artist`, `isrc`, as in AudienceKit's media playlists), or text with one Spotify link a line. Each track takes the file with its Spotify ID in the name, else its ISRC, else its artist and title, else its title. `--missing` writes the tracks with no file to a CSV, a list of what to buy.
+- **Result.** One line per song timed, then a summary: timed, already timed, no lyrics, no audio, failed. A song that fails doesn't stop the rest; the exit code is 1 when any failed.
+
 ## Output
 
 The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.

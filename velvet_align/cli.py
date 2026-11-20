@@ -3,6 +3,11 @@ the Velvet JSON timing file into Velvet Display's Timing folder (setup shows the
 
     velvet-align --audio "Defying Gravity.m4a" --title "Defying Gravity" --artist "Idina Menzel" \\
         --lyrics-folder ".../Velvet Display/Lyrics" --out ".../Velvet Display/Timing"
+
+A night's whole set at once, ahead of the night: every audio file in a folder, or a playlist's tracks matched to the
+audio files in a folder (``--playlist``, a CSV or JSON track list), skipping songs already timed:
+
+    velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv"
 """
 
 from __future__ import annotations
@@ -10,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, identity, lyrics as lyric_sources, text, timing
@@ -26,7 +32,17 @@ def default_folder(name: str) -> Path:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="velvet-align", description=__doc__.split("\n\n")[0])
-    p.add_argument("--audio", type=Path, required=True, help="the song, from a file the venue owns")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--audio", type=Path, help="the song, from a file the venue owns")
+    source.add_argument("--folder", type=Path,
+                        help="time every audio file in this folder (and its subfolders), skipping songs already timed")
+    p.add_argument("--playlist", type=Path,
+                   help="with --folder: only this playlist's tracks, in its order, matched to the folder's files; a "
+                        "CSV (Exportify's columns) or JSON track list with Spotify IDs, titles, artists, ISRCs")
+    p.add_argument("--missing", type=Path,
+                   help="with --playlist: write the tracks that have no audio file in the folder to this CSV")
+    p.add_argument("--dry-run", action="store_true",
+                   help="with --folder: say what would be timed, without loading the models")
     p.add_argument("--title")
     p.add_argument("--artist")
     p.add_argument("--album")
@@ -60,21 +76,74 @@ def model_name(separate: bool) -> str:
     return " ".join(parts)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
-    if not args.audio.is_file():
-        print(f"No audio file at {args.audio}", file=sys.stderr)
-        return 2
-    recording = timing.Recording(title=args.title or "", artist=args.artist, album=args.album, isrc=args.isrc,
-                                 musicbrainz_recording_id=args.mbid,
-                                 spotify_track_ids=[s.replace("spotify:track:", "") for s in args.spotify_track])
-    identity.read_tags(args.audio, recording)
+# What became of one song.
+TIMED, CACHED, NO_LYRICS, NO_AUDIO, FAILED = "timed", "already timed", "no lyrics", "no audio", "failed"
+
+
+@dataclass
+class Song:
+    """One song to time: its audio file and what's known of it before its tags are read."""
+    audio: Path
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    isrc: str | None = None
+    mbid: str | None = None
+    spotify_track_ids: list[str] = field(default_factory=list)
+    works: list[str] = field(default_factory=list)
+    lyrics: Path | None = None
+
+
+@dataclass
+class Job:
+    recording: timing.Recording
+    works: list[timing.WorkLink]
+    words: lyric_sources.Lyrics
+    target: Path
+    audio: Path
+
+
+class Aligner:
+    """The models, loaded once for however many songs: a night's set reuses them."""
+
+    def __init__(self, requested: str, separate: bool):
+        self.requested = requested
+        self.separate = separate
+        self.on: str | None = None
+        self.characters = None
+
+    def lines(self, job: Job) -> list[dict]:
+        from . import align, audio
+
+        if self.on is None:
+            self.on = audio.device(self.requested)
+            print(f"{'Separating and aligning' if self.separate else 'Aligning'} on {self.on}…", file=sys.stderr)
+            self.characters = audio.Characters(self.on)
+        samples = audio.vocals(job.audio, self.on) if self.separate else audio.mixed(job.audio)
+        log_probs = self.characters.log_probs(samples)
+        words = job.words
+        aligned = align.align_lines(words.lines, words.times, log_probs, self.characters.token,
+                                    self.characters.blank, audio.FRAME_SECONDS)
+        lines = []
+        for i, (line, chars) in enumerate(zip(words.lines, aligned)):
+            following = next((words.times[j] for j in range(i + 1, len(words.times)) if words.times[j] is not None),
+                             None)
+            lines.append(timing.syllable_line(line, chars, words.times[i], following))
+        return lines
+
+
+def prepare(song: Song, args: argparse.Namespace, model: str, out: Path) -> Job | str:
+    """The song's identity, words and timing file, without the models: a Job to align, or why there's nothing to."""
+    recording = timing.Recording(title=song.title or "", artist=song.artist, album=song.album, isrc=song.isrc,
+                                 musicbrainz_recording_id=song.mbid,
+                                 spotify_track_ids=[s.replace("spotify:track:", "") for s in song.spotify_track_ids])
+    identity.read_tags(song.audio, recording)
     if not recording.title:
-        recording.title = args.audio.stem
-    recording.fingerprint, duration = identity.fingerprint(args.audio)
+        recording.title = song.audio.stem
+    recording.fingerprint, duration = identity.fingerprint(song.audio)
     if recording.duration is None and duration:
         recording.duration = float(duration)
-    works = [timing.WorkLink.parse(spec) for spec in args.work]
+    works = [timing.WorkLink.parse(spec) for spec in song.works]
     if args.musicbrainz_dsn and not works:
         try:
             works = identity.musicbrainz_lookup(args.musicbrainz_dsn, recording)
@@ -82,51 +151,113 @@ def main(argv: list[str] | None = None) -> int:
             print(f"MusicBrainz mirror: {error}", file=sys.stderr)
 
     words = None
-    if args.lyrics:
-        words = lyric_sources.from_file(args.lyrics)
+    if song.lyrics:
+        words = lyric_sources.from_file(song.lyrics)
     if words is None:
         folder = args.lyrics_folder or default_folder("Lyrics")
         words = lyric_sources.from_folder(folder, recording.title, recording.artist, recording.spotify_track_ids)
     if words is None:
         words = lyric_sources.from_musixmatch(recording.title, recording.artist, recording.duration, args.musixmatch_key)
     if words is None or not words.lines:
+        return NO_LYRICS
+    for work in works:
+        work.lyrics = work.lyrics or f"{words.source}:{text.lyric_version(words.lines)}"
+    target = out / timing.file_name(recording, words.lines, model)
+    if target.exists() and not args.force:
+        return CACHED
+    return Job(recording, works, words, target, song.audio)
+
+
+def write(job: Job, lines: list[dict], model: str) -> str:
+    document = timing.document(job.recording, job.works, job.words.lines, lines, model)
+    job.target.write_text(json.dumps(document, ensure_ascii=False, indent=1), encoding="utf-8")
+    if job.words.venue_owned:
+        job.target.with_suffix(".ttml").write_text(
+            timing.ttml(job.words.lines, lines, job.recording.title, job.recording.artist), encoding="utf-8")
+    flagged = sum(1 for line in lines if line.get("flag"))
+    return (f"Timed {sum(1 for line in lines if line['syllables'])} lines"
+            + (f", {flagged} flagged to check" if flagged else "") + f": {job.target}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    if args.folder is not None:
+        return run_batch(args)
+    if args.playlist or args.missing or args.dry_run:
+        print("--playlist, --missing and --dry-run go with --folder.", file=sys.stderr)
+        return 2
+    if not args.audio.is_file():
+        print(f"No audio file at {args.audio}", file=sys.stderr)
+        return 2
+    song = Song(args.audio, args.title, args.artist, args.album, args.isrc, args.mbid, list(args.spotify_track),
+                list(args.work), args.lyrics)
+    separate = not args.no_separate
+    model = model_name(separate)
+    out = args.out or default_folder("Timing")
+    out.mkdir(parents=True, exist_ok=True)
+    job = prepare(song, args, model, out)
+    if job == NO_LYRICS:
         print("No lyrics: give --lyrics, put the venue's file in the Lyrics folder, or set MUSIXMATCH_API_KEY.",
               file=sys.stderr)
         return 3
-    for work in works:
-        work.lyrics = work.lyrics or f"{words.source}:{text.lyric_version(words.lines)}"
+    if job == CACHED:
+        print(f"Already timed in {out}")
+        return 0
+    print(write(job, Aligner(args.device, separate).lines(job), model))
+    return 0
+
+
+def run_batch(args: argparse.Namespace) -> int:
+    """A night's set: every song in the folder, or the playlist's songs found there, one after another with the
+    models loaded once. A song that fails is reported and the rest go on."""
+    from . import batch
+
+    if not args.folder.is_dir():
+        print(f"No folder at {args.folder}", file=sys.stderr)
+        return 2
+    if any([args.title, args.artist, args.album, args.isrc, args.mbid, args.spotify_track, args.work, args.lyrics]):
+        print("--title, --artist, --album, --isrc, --mbid, --spotify-track, --work and --lyrics are for one --audio "
+              "file; a folder's songs come from their tags, file names or the playlist.", file=sys.stderr)
+        return 2
+    files = batch.audio_files(args.folder)
+    if args.playlist:
+        tracks = batch.read_playlist(args.playlist)
+        if not tracks:
+            print(f"No tracks in {args.playlist}", file=sys.stderr)
+            return 2
+        songs, missing = batch.match(tracks, files)
+    else:
+        songs, missing = [batch.song_from_file(file) for file in files], []
+    if args.missing and args.playlist:
+        batch.write_missing(args.missing, missing)
 
     separate = not args.no_separate
     model = model_name(separate)
     out = args.out or default_folder("Timing")
     out.mkdir(parents=True, exist_ok=True)
-    target = out / timing.file_name(recording, words.lines, model)
-    if target.exists() and not args.force:
-        print(f"Already timed: {target}")
-        return 0
+    aligner = Aligner(args.device, separate)
+    results: dict[str, list[str]] = {}
+    for number, song in enumerate(songs, 1):
+        name = batch.label(song)
+        try:
+            job = prepare(song, args, model, out)
+            if isinstance(job, str):
+                outcome = job
+            elif args.dry_run:
+                outcome = "to time"
+            else:
+                print(f"[{number}/{len(songs)}] {name}", file=sys.stderr)
+                print(write(job, aligner.lines(job), model))
+                outcome = TIMED
+        except Exception as error:  # one bad file mustn't stop the night's set
+            print(f"[{number}/{len(songs)}] {name}: {error}", file=sys.stderr)
+            outcome = FAILED
+        results.setdefault(outcome, []).append(name)
+    for track in missing:
+        results.setdefault(NO_AUDIO, []).append(batch.label(track))
 
-    from . import align, audio
-
-    on = audio.device(args.device)
-    print(f"{'Separating and aligning' if separate else 'Aligning'} on {on}…", file=sys.stderr)
-    samples = audio.vocals(args.audio, on) if separate else audio.mixed(args.audio)
-    characters = audio.Characters(on)
-    log_probs = characters.log_probs(samples)
-    aligned = align.align_lines(words.lines, words.times, log_probs, characters.token, characters.blank,
-                                audio.FRAME_SECONDS)
-    lines = []
-    for i, (line, chars) in enumerate(zip(words.lines, aligned)):
-        following = next((words.times[j] for j in range(i + 1, len(words.times)) if words.times[j] is not None), None)
-        lines.append(timing.syllable_line(line, chars, words.times[i], following))
-    document = timing.document(recording, works, words.lines, lines, model)
-    target.write_text(json.dumps(document, ensure_ascii=False, indent=1), encoding="utf-8")
-    if words.venue_owned:
-        target.with_suffix(".ttml").write_text(
-            timing.ttml(words.lines, lines, recording.title, recording.artist), encoding="utf-8")
-    flagged = sum(1 for line in lines if line.get("flag"))
-    print(f"Timed {sum(1 for line in lines if line['syllables'])} lines"
-          + (f", {flagged} flagged to check" if flagged else "") + f": {target}")
-    return 0
+    print(batch.summary(results, dry_run=args.dry_run))
+    return 1 if results.get(FAILED) else 0
 
 
 if __name__ == "__main__":
