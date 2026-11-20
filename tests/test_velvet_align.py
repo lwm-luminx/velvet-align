@@ -189,3 +189,107 @@ def test_a_lines_last_word_stays_out_of_the_next_line():
     lines = align.align_lines(["Me hi", "Me"], [0.0, 0.25], log_probs, token, 0, 0.02)
     assert lines[0][-1].end <= 0.25 + align.OVERRUN_SECONDS + 0.0001
     assert lines[1][0].start >= lines[0][-1].end
+
+
+def test_a_playlist_finds_its_songs_in_a_folder(tmp_path: Path):
+    from velvet_align import batch
+
+    folder = tmp_path / "Set"
+    (folder / "disc 2").mkdir(parents=True)
+    for name in ["01 - Idina Menzel - Defying Gravity.m4a", "disc 2/Les Mis - 4uLU6hMCjMI75M1A2tKUQC.flac",
+                 "Kristin Chenoweth - Popular (Remastered 2011).mp3", ".hidden.m4a", "cover.jpg"]:
+        (folder / name).write_bytes(b"")
+    files = batch.audio_files(folder)
+    assert [f.name for f in files] == ["01 - Idina Menzel - Defying Gravity.m4a",
+                                       "Kristin Chenoweth - Popular (Remastered 2011).mp3",
+                                       "Les Mis - 4uLU6hMCjMI75M1A2tKUQC.flac"]
+
+    playlist = tmp_path / "night.csv"
+    playlist.write_text(
+        "Track URI,Track Name,Artist Name(s),ISRC\n"
+        "spotify:track:0aaaaaaaaaaaaaaaaaaaaa,Defying Gravity,\"Idina Menzel, Kristin Chenoweth\",\n"
+        "spotify:track:4uLU6hMCjMI75M1A2tKUQC,Bring Him Home,Colm Wilkinson,\n"
+        "spotify:track:1bbbbbbbbbbbbbbbbbbbbb,Popular,Kristin Chenoweth,\n"
+        "spotify:track:0aaaaaaaaaaaaaaaaaaaaa,Defying Gravity,Idina Menzel,\n"
+        "spotify:track:2ccccccccccccccccccccc,On My Own,Lea Salonga,USUM70000001\n", encoding="utf-8")
+    tracks = batch.read_playlist(playlist)
+    assert tracks[0] == batch.Track("Defying Gravity", "Idina Menzel", "0aaaaaaaaaaaaaaaaaaaaa", None)
+    songs, missing = batch.match(tracks, files)
+    # The playlist's order and names; Defying Gravity once though it's listed twice; the Spotify ID in a file name
+    # matches whatever the file is called.
+    assert [(s.audio.name, s.title, s.spotify_track_ids) for s in songs] == [
+        ("01 - Idina Menzel - Defying Gravity.m4a", "Defying Gravity", ["0aaaaaaaaaaaaaaaaaaaaa"]),
+        ("Les Mis - 4uLU6hMCjMI75M1A2tKUQC.flac", "Bring Him Home", ["4uLU6hMCjMI75M1A2tKUQC"]),
+        ("Kristin Chenoweth - Popular (Remastered 2011).mp3", "Popular", ["1bbbbbbbbbbbbbbbbbbbbb"]),
+    ]
+    assert [t.title for t in missing] == ["On My Own"]
+    out = tmp_path / "missing.csv"
+    batch.write_missing(out, missing)
+    assert out.read_text(encoding="utf-8").splitlines()[1] == "2ccccccccccccccccccccc,On My Own,Lea Salonga,USUM70000001"
+
+
+def test_playlists_read_json_and_links(tmp_path: Path):
+    from velvet_align import batch
+
+    listed = tmp_path / "list.json"
+    listed.write_text(json.dumps({"entries": [
+        {"mediaItem": {"title": "Popular", "artist": "Kristin Chenoweth", "spotifyTrackId": "1bbbbbbbbbbbbbbbbbbbbb"}},
+        {"track": {"name": "Bring Him Home", "artists": [{"name": "Colm Wilkinson"}], "id": "4uLU6hMCjMI75M1A2tKUQC",
+                   "external_ids": {"isrc": "GBAYE8700001"}}},
+    ]}), encoding="utf-8")
+    assert batch.read_playlist(listed) == [
+        batch.Track("Popular", "Kristin Chenoweth", "1bbbbbbbbbbbbbbbbbbbbb", None),
+        batch.Track("Bring Him Home", "Colm Wilkinson", "4uLU6hMCjMI75M1A2tKUQC", "GBAYE8700001"),
+    ]
+    links = tmp_path / "links.txt"
+    links.write_text("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc\nnot a track\n", encoding="utf-8")
+    assert batch.read_playlist(links) == [batch.Track(spotify_track_id="4uLU6hMCjMI75M1A2tKUQC")]
+
+
+def test_batch_skips_timed_songs_and_lists_the_rest(tmp_path: Path, capsys, monkeypatch):
+    from velvet_align import cli
+
+    monkeypatch.delenv("MUSIXMATCH_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "model_name", lambda separate: "test-model")
+    folder, lyrics_folder, out = tmp_path / "Set", tmp_path / "Lyrics", tmp_path / "Timing"
+    for path in (folder, lyrics_folder, out):
+        path.mkdir()
+    (folder / "Idina Menzel - Defying Gravity.m4a").write_bytes(b"")
+    (folder / "Nobody - Wordless.m4a").write_bytes(b"")
+    (folder / "Lea Salonga - On My Own.m4a").write_bytes(b"")
+    (lyrics_folder / "Idina Menzel - Defying Gravity.lrc").write_text("[00:12.50]Something is shining inside me\n")
+    (lyrics_folder / "On My Own.txt").write_text("On my own\n")
+    # On My Own is already timed with these words and this model.
+    recording = timing.Recording(title="On My Own", artist="Lea Salonga")
+    (out / timing.file_name(recording, ["On my own"], "test-model")).write_text("{}")
+
+    aligned = []
+
+    def fake_lines(self, job):
+        aligned.append(job.recording.title)
+        return [timing.syllable_line(job.words.lines[0], [], job.words.times[0], None)]
+
+    monkeypatch.setattr(cli.Aligner, "lines", fake_lines)
+    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out)]
+    assert cli.main(args + ["--dry-run"]) == 0
+    assert aligned == []
+    assert "to time: Idina Menzel - Defying Gravity" in capsys.readouterr().out
+
+    assert cli.main(args) == 0
+    assert aligned == ["Defying Gravity"]
+    report = capsys.readouterr().out
+    assert "timed 1, already timed 1, no lyrics 1" in report
+    assert "no lyrics: Nobody - Wordless" in report
+    assert len(list(out.glob("*.json"))) == 2
+    # A venue's LRC is its own words, so the TTML copy is kept beside the timing.
+    assert len(list(out.glob("*.ttml"))) == 1
+
+    assert cli.main(args) == 0
+    assert aligned == ["Defying Gravity"]
+
+
+def test_batch_refuses_one_song_flags(tmp_path: Path, capsys):
+    from velvet_align import cli
+
+    assert cli.main(["--folder", str(tmp_path), "--title", "Popular"]) == 2
+    assert cli.main(["--audio", str(tmp_path / "a.m4a"), "--dry-run"]) == 2
