@@ -1,0 +1,44 @@
+# velvet-align
+
+Times a song's lyrics syllable by syllable for Velvet Display's sing-along captions. It runs on the venue's own Mac, using an audio file of the song that the venue owns. Nothing runs on Arbiter or on a server.
+
+1. **Vocal stem.** Demucs (`htdemucs`) separates the vocals so the backing track doesn't disturb the alignment.
+2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-960h-lv60-self`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`velvet_align/ctc.py`). With line timing (an LRC file), each line is aligned inside its own window and checked against it.
+3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. When `cmudict` is installed, CMUdict's syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
+4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
+
+PyTorch runs the models on Apple Silicon's GPU (Metal, `mps`).
+
+## Install
+
+```sh
+brew install chromaprint            # fpcalc, for the recording's fingerprint
+pipx install "velvet-align[all] @ git+https://github.com/lwm-luminx/staff-kit#subdirectory=tools/velvet-align"
+```
+
+The first run downloads the models (about 1.5 GB).
+
+## Run
+
+Velvet Display's setup (Sing-along lyrics › Syllable captions) shows the command with the song and folders filled in:
+
+```sh
+velvet-align --audio "Defying Gravity.m4a" --title "Defying Gravity" --artist "Idina Menzel" \
+  --spotify-track 4uLU6hMCjMI75M1A2tKUQC --lyrics-folder ".../Velvet Display/Lyrics" --out ".../Velvet Display/Timing"
+```
+
+- **Words.** Taken from `--lyrics FILE` (LRC, TTML or text), else the venue's file in the Lyrics folder, else Musixmatch with `MUSIXMATCH_API_KEY`. Musixmatch's words are used for the alignment and never written down. Lyrics are never scraped.
+- **Identity.** Read from the file's tags (ISRC, MusicBrainz recording ID, barcode; needs `mutagen`), plus the Chromaprint fingerprint. Pass `--musicbrainz-dsn` to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.
+- **Works.** Medleys and covers can be given with `--work "title=Bring Him Home,kind=medley,start=0,end=105"`. Repeat it for each work. A mashup (overlapping works) is shown with attribution only.
+
+## Output
+
+The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.
+
+The file keeps times and line digests, never the words. Velvet Display joins the words back in at show time. When the words are the venue's own (from its LRC or TTML files), a TTML copy is also written beside the JSON for other players to use.
+
+## Test
+
+```sh
+pip install -e ".[test]" && pytest -q
+```
