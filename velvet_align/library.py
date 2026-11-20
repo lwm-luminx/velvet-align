@@ -15,7 +15,7 @@ from pathlib import Path
 from .timing import Recording, WorkLink
 
 RETRY_NO_LYRICS = 7 * 24 * 3600
-_IDENTITY = ("title", "artist", "isrc", "musicbrainz_recording_id")
+_IDENTITY = ("title", "artist", "isrc", "musicbrainz_recording_id", "spotify_track_ids")
 
 
 class Library:
@@ -45,13 +45,14 @@ class Library:
         entry.update(values)
         self.entries[key] = entry
 
-    def skip(self, audio: Path, out: Path) -> str | None:
-        """Why this file needs no work this time: already timed (its timing file still in ``out``), or no lyrics a
-        little while ago; None when it does."""
+    def skip(self, audio: Path, out: Path, identify: bool = True) -> str | None:
+        """Why this file needs no work this time: already timed (its timing file still in ``out``, and MusicBrainz
+        already asked when ``identify``), or no lyrics a little while ago; None when it does. A song timed while
+        MusicBrainz couldn't be reached is looked at again, so its timing takes the MBID (``cli.relabel``)."""
         entry = self.entry(audio)
         if not entry:
             return None
-        if entry.get("timed") and (out / entry["timed"]).exists():
+        if entry.get("timed") and (out / entry["timed"]).exists() and (not identify or "musicbrainz" in entry):
             return "already timed"
         if entry.get("no_lyrics") and time.time() - entry["no_lyrics"] < RETRY_NO_LYRICS:
             return "no lyrics"

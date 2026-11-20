@@ -24,6 +24,7 @@ from .timing import Recording, WorkLink
 SERVER = "https://musicbrainz.org/ws/2"
 USER_AGENT = f"velvet-align/{__version__} ( https://audiencekit.com )"
 INTERVAL = 1.1
+BACKOFF = (2, 4, 8, 16)
 MIN_SCORE = 90
 LENGTH_SLACK = 10.0
 MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -39,10 +40,11 @@ class Client:
         self.last = 0.0
 
     def get(self, path: str, query: dict) -> dict | None:
-        """The JSON reply, or None for not found; a 503 (too fast) is tried once more after two seconds."""
+        """The JSON reply, or None for not found. MusicBrainz answers 503 when it's busy or we're too fast: each one is
+        tried again after 2, 4, 8 and 16 seconds, as are timeouts and dropped connections, before giving up."""
         query = dict(query, fmt="json")
         url = f"{self.server}/{path}?{urllib.parse.urlencode(query)}"
-        for attempt in range(2):
+        for attempt in range(len(BACKOFF) + 1):
             self._wait()
             request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
             try:
@@ -51,10 +53,12 @@ class Client:
             except urllib.error.HTTPError as error:
                 if error.code == 404:
                     return None
-                if error.code == 503 and attempt == 0:
-                    time.sleep(2)
-                    continue
-                raise
+                if error.code not in (429, 500, 502, 503, 504) or attempt == len(BACKOFF):
+                    raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt == len(BACKOFF):
+                    raise
+            time.sleep(BACKOFF[attempt])
         return None
 
     def _wait(self) -> None:
@@ -64,7 +68,7 @@ class Client:
         self.last = time.monotonic()
 
     def recording(self, mbid: str) -> dict | None:
-        return self.get(f"recording/{mbid}", {"inc": "artist-credits+isrcs+work-rels"})
+        return self.get(f"recording/{mbid}", {"inc": "artist-credits+isrcs+work-rels+url-rels"})
 
     def by_isrc(self, isrc: str) -> list[dict]:
         found = self.get(f"isrc/{isrc}", {"inc": "artist-credits"})
@@ -110,6 +114,19 @@ def works(entry: dict) -> list[WorkLink]:
     return out
 
 
+SPOTIFY_TRACK = re.compile(r"open\.spotify\.com/track/([A-Za-z0-9]{22})")
+
+
+def spotify_track_ids(entry: dict) -> list[str]:
+    """Spotify tracks MusicBrainz links to the recording (its "free streaming" URLs)."""
+    found = []
+    for relation in entry.get("relations") or []:
+        match = SPOTIFY_TRACK.search(((relation.get("url") or {}).get("resource")) or "")
+        if relation.get("target-type") == "url" and match and match.group(1) not in found:
+            found.append(match.group(1))
+    return found
+
+
 def _closest(entries: list[dict], duration: float | None) -> dict | None:
     """The entry closest in length to the file (any, when the length isn't known), within ``LENGTH_SLACK``."""
     if not entries:
@@ -151,6 +168,9 @@ def identify(recording: Recording, client: Client) -> tuple[str, list[WorkLink]]
     isrcs = found.get("isrcs") or []
     if not recording.isrc and len(isrcs) == 1:
         recording.isrc = isrcs[0]
+    for track in spotify_track_ids(found):
+        if track not in recording.spotify_track_ids:
+            recording.spotify_track_ids.append(track)
     return method, works(found)
 
 
