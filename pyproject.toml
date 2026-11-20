@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "velvet-align"
+version = "0.1.0"
+description = "Syllable timing for Velvet Display's sing-along captions, made on the venue's own Mac"
+# Demucs pulls in PyO3 builds that stop at Python 3.14.
+requires-python = ">=3.10,<3.15"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+# The models: Demucs for the vocal stem, a wav2vec2 character model for the alignment. PyTorch runs them on Apple
+# Silicon's GPU (Metal, "mps").
+align = ["torch>=2.2", "torchaudio>=2.2", "transformers>=4.40", "demucs>=4.0.1", "soundfile>=0.12",
+         "torchcodec>=0.7"]
+tags = ["mutagen>=1.47"]
+cmudict = ["cmudict>=1.0"]
+musicbrainz = ["psycopg[binary]>=3.1"]
+all = ["velvet-align[align,tags,cmudict,musicbrainz]"]
+test = ["pytest>=8"]
+
+[project.scripts]
+velvet-align = "velvet_align.cli:main"
+
+[tool.setuptools]
+packages = ["velvet_align"]
