@@ -27,7 +27,8 @@ velvet-align --audio "Defying Gravity.m4a" --title "Defying Gravity" --artist "I
   --spotify-track 4uLU6hMCjMI75M1A2tKUQC --lyrics-folder ".../Velvet Display/Lyrics" --out ".../Velvet Display/Timing"
 ```
 
-- **Words.** Taken from `--lyrics FILE` (LRC, TTML or text), else the venue's file in the Lyrics folder, else Musixmatch with `MUSIXMATCH_API_KEY`. Musixmatch's words are used for the alignment and never written down. Lyrics are never scraped.
+- **Words.** Taken from `--lyrics FILE` (LRC, TTML or text), else the venue's file in the Lyrics folder, else Musixmatch with `MUSIXMATCH_API_KEY`, else AudienceKit's (below). Musixmatch's words are used for the alignment and never written down by velvet-align. Lyrics are never scraped.
+- **Words through AudienceKit.** A Mac with no Musixmatch key gets the words through AudienceKit, which fetches them with its own key and keeps them. velvet-align signs in nowhere, so it leaves a request in `~/Library/Application Support/Velvet Display/Lyrics Requests` and Velvet Display (signed in with the music permission) answers it into `Lyrics Cache` (`<key>.lrc`, `<key>.txt`, or `<key>.none` when AudienceKit has none). A folder sweep waits for the answers at its end and times the songs whose words came; a single `--audio` run exits 3 and finds them next time. `--no-audiencekit` turns this off.
 - **Identity.** Read from the file's tags (ISRC, MusicBrainz recording ID, barcode; needs `mutagen`), plus the Chromaprint fingerprint. Pass `--musicbrainz-dsn` to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.
 - **Works.** Medleys and covers can be given with `--work "title=Bring Him Home,kind=medley,start=0,end=105"`. Repeat it for each work. A mashup (overlapping works) is shown with attribution only.
 

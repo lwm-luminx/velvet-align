@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import identity, timing
-from .cli import CACHED, FAILED, NO_AUDIO, NO_LYRICS, TIMED, Song
+from .cli import CACHED, FAILED, NO_AUDIO, NO_LYRICS, REQUESTED, TIMED, Song
 from .lyrics import _normalized_name
 
 AUDIO_SUFFIXES = {".m4a", ".mp3", ".flac", ".wav", ".aif", ".aiff", ".alac", ".ogg", ".opus", ".caf"}
@@ -202,10 +202,10 @@ def label(item: Song | Track) -> str:
 
 
 def summary(results: dict[str, list[str]], dry_run: bool = False) -> str:
-    order = ["to time", TIMED, CACHED, NO_LYRICS, NO_AUDIO, FAILED]
+    order = ["to time", TIMED, CACHED, REQUESTED, NO_LYRICS, NO_AUDIO, FAILED]
     counts = ", ".join(f"{outcome} {len(results[outcome])}" for outcome in order if results.get(outcome))
     lines = [("Would time: " if dry_run else "Done: ") + (counts or "nothing to time")]
-    for outcome in ["to time", NO_LYRICS, NO_AUDIO, FAILED]:
+    for outcome in ["to time", REQUESTED, NO_LYRICS, NO_AUDIO, FAILED]:
         for name in results.get(outcome, []):
             lines.append(f"  {outcome}: {name}")
     return "\n".join(lines)
