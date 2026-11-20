@@ -29,11 +29,20 @@ def device(requested: str = "auto") -> str:
 
 
 def load(path: Path):
-    """The file as a float tensor (channels x samples) and its sample rate."""
-    import torchaudio
+    """The file as a float tensor (channels x samples) and its sample rate: soundfile for what libsndfile reads (WAV,
+    AIFF, FLAC, MP3, Ogg), else torchaudio, which newer releases hand to TorchCodec (for AAC/ALAC .m4a)."""
+    import torch
 
-    waveform, rate = torchaudio.load(str(path))
-    return waveform, rate
+    try:
+        import soundfile
+
+        data, rate = soundfile.read(str(path), dtype="float32", always_2d=True)
+        return torch.from_numpy(data.T.copy()), rate
+    except Exception:
+        import torchaudio
+
+        waveform, rate = torchaudio.load(str(path))
+        return waveform, rate
 
 
 def vocals(path: Path, on: str) -> np.ndarray:

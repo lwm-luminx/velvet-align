@@ -181,3 +181,11 @@ def test_cli_explains_missing_lyrics(tmp_path: Path, capsys, monkeypatch):
                      "--out", str(tmp_path / "Timing")])
     assert code == 3
     assert "No lyrics" in capsys.readouterr().err
+
+
+def test_a_lines_last_word_stays_out_of_the_next_line():
+    # "ME" is sung only at the very end, in the next line's time: with line timing, the first line may not reach it.
+    log_probs, token = _fake_model("ME|HI|ME")
+    lines = align.align_lines(["Me hi", "Me"], [0.0, 0.25], log_probs, token, 0, 0.02)
+    assert lines[0][-1].end <= 0.25 + align.OVERRUN_SECONDS + 0.0001
+    assert lines[1][0].start >= lines[0][-1].end

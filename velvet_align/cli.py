@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import align, audio
 
     on = audio.device(args.device)
-    print(f"Separating and aligning on {on}…", file=sys.stderr)
+    print(f"{'Separating and aligning' if separate else 'Aligning'} on {on}…", file=sys.stderr)
     samples = audio.vocals(args.audio, on) if separate else audio.mixed(args.audio)
     characters = audio.Characters(on)
     log_probs = characters.log_probs(samples)

@@ -10,8 +10,11 @@ import numpy as np
 from . import ctc, text
 from .timing import CharTime
 
-# How far outside its line timing a line's letters may land: line timing is often a little early or late.
+# How much earlier than its line timing a line's letters may start: line timing is often a little late.
 SLACK_SECONDS = 1.0
+# How far past the next line's stamp a line may run. Kept small: lines are aligned one at a time, and a wider window
+# lets a line's last word match a sound in the next line.
+OVERRUN_SECONDS = 0.25
 
 
 def tokens(line: str, token: Callable[[str], int | None]) -> list[tuple[int, int | None]]:
@@ -47,16 +50,23 @@ def align_lines(lines: list[str], times: list[float | None], log_probs: np.ndarr
     line_tokens = [tokens(line, token) for line in lines]
     if times and all(t is not None for t in times):
         out: list[list[CharTime]] = []
+        previous_end = 0.0
         for i, line in enumerate(line_tokens):
             if not line:
                 out.append([])
                 continue
-            start = max(0.0, times[i] - SLACK_SECONDS)
+            # Never before the previous line's last letter, never far past the next line's stamp.
+            start = max(0.0, times[i] - SLACK_SECONDS, previous_end)
             following = next((times[j] for j in range(i + 1, len(times)) if line_tokens[j]), None)
-            end = min(duration, (following if following is not None else duration) + SLACK_SECONDS)
+            end = min(duration, (following + OVERRUN_SECONDS) if following is not None else duration)
+            if end - start < frame_seconds * len(line):
+                end = min(duration, start + frame_seconds * len(line) * 2)
             first, last = int(start / frame_seconds), int(np.ceil(end / frame_seconds))
             spans = ctc.align(log_probs[first:last], [t for t, _ in line], blank)
-            out.append(_chars(spans, line, frame_seconds, first) if spans else [])
+            chars = _chars(spans, line, frame_seconds, first) if spans else []
+            if chars:
+                previous_end = chars[-1].end
+            out.append(chars)
         return out
     # No line timing: the whole song in one pass, a word break between lines.
     word_break = token(" ")

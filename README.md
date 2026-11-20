@@ -13,10 +13,10 @@ PyTorch runs the models on Apple Silicon's GPU (Metal, `mps`).
 
 ```sh
 brew install chromaprint            # fpcalc, for the recording's fingerprint
-pipx install "velvet-align[all] @ git+https://github.com/lwm-luminx/staff-kit#subdirectory=tools/velvet-align"
+pipx install --python 3.12 "velvet-align[all] @ git+https://github.com/lwm-luminx/staff-kit#subdirectory=tools/velvet-align"
 ```
 
-The first run downloads the models (about 1.5 GB).
+The tool needs Python 3.10 to 3.14, because Demucs's dependencies don't build on 3.15 yet. The first run downloads the models (about 1.5 GB).
 
 ## Run
 
