@@ -150,3 +150,64 @@ def test_a_sweep_asks_once_relabels_old_timings_and_skips_what_it_knows(tmp_path
     assert cli.main(args) == 0
     assert len(canned.asked) == 2 and lyric_lookups == ["On My Own"]
     capsys.readouterr()
+
+
+@pytest.mark.musicbrainz_web
+def test_a_busy_musicbrainz_is_asked_again_with_growing_pauses(monkeypatch):
+    replies, sleeps = [503, 503, 503, 200], []
+
+    def urlopen(request, timeout):
+        code = replies.pop(0)
+        if code != 200:
+            raise musicbrainz.urllib.error.HTTPError(request.full_url, code, "busy", {}, None)
+        return io.BytesIO(json.dumps({"recordings": [{"id": MBID}]}).encode())
+
+    monkeypatch.setattr(musicbrainz.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(musicbrainz.time, "sleep", sleeps.append)
+    client = musicbrainz.Client("http://mirror.local/ws/2")
+    assert client.by_isrc("USDCA0300001") == [{"id": MBID}]
+    assert sleeps == [2, 4, 8]
+
+    replies[:] = [503] * 5
+    sleeps.clear()
+    with pytest.raises(musicbrainz.urllib.error.HTTPError):
+        client.by_isrc("USDCA0300001")
+    assert sleeps == [2, 4, 8, 16]
+
+
+def test_spotify_links_on_the_recording_join_its_track_ids(monkeypatch):
+    reply = recording_reply(MBID)
+    reply["relations"].append({"target-type": "url",
+                               "url": {"resource": "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"}})
+    monkeypatch.setattr(musicbrainz.Client, "get", Canned({f"recording/{MBID}": reply}))
+    recording = Recording(title="Defying Gravity", musicbrainz_recording_id=MBID)
+    musicbrainz.identify(recording, musicbrainz.Client())
+    assert recording.spotify_track_ids == ["4uLU6hMCjMI75M1A2tKUQC"]
+
+
+def test_a_song_timed_while_musicbrainz_was_down_is_identified_next_time(tmp_path: Path, capsys, monkeypatch):
+    monkeypatch.delenv("MUSIXMATCH_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "model_name", lambda separate: "test-model")
+    folder, lyrics_folder, out = tmp_path / "Music", tmp_path / "Lyrics", tmp_path / "Timing"
+    for path in (folder, lyrics_folder, out):
+        path.mkdir()
+    (folder / "Idina Menzel - Defying Gravity.m4a").write_bytes(b"a")
+    (lyrics_folder / "Idina Menzel - Defying Gravity.lrc").write_text("[00:12.50]Something is shining inside me\n")
+    monkeypatch.setattr(cli.Aligner, "lines", lambda self, job: [
+        timing.syllable_line(job.words.lines[0], [], job.words.times[0], None)])
+
+    def down(path, query):
+        raise OSError("503 Service Unavailable")
+
+    monkeypatch.setattr(musicbrainz.Client, "get", down)
+    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out)]
+    assert cli.main(args) == 0
+    assert "timed 1" in capsys.readouterr().out
+    assert "musicbrainzRecordingId" not in json.loads(next(out.glob("*.json")).read_text())["recording"]
+
+    monkeypatch.setattr(musicbrainz.Client, "get", Canned({"recording": {"recordings": [{"id": MBID, "score": 100}]},
+                                                           f"recording/{MBID}": recording_reply(MBID)}))
+    assert cli.main(args) == 0
+    assert "already timed 1" in capsys.readouterr().out
+    documents = [json.loads(path.read_text()) for path in out.glob("*.json")]
+    assert [d["recording"]["musicbrainzRecordingId"] for d in documents] == [MBID]

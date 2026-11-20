@@ -300,7 +300,8 @@ def run_batch(args: argparse.Namespace) -> int:
     for number, song in enumerate(songs, 1):
         name = batch.label(song)
         try:
-            skipped = None if args.force else library.skip(song.audio, out)
+            identifying = not (args.no_musicbrainz or args.musicbrainz_dsn)
+            skipped = None if args.force else library.skip(song.audio, out, identifying)
             job = skipped or prepare(song, args, model, out, library)
             if isinstance(job, str):
                 outcome = job
