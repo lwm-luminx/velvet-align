@@ -45,6 +45,21 @@ velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv" --missing "to 
 - **Playlist.** `--playlist` times only that playlist's tracks, in its order, with Spotify's names and track IDs, so Velvet Display finds the timing for the song Spotify is playing and shares it with other venues. It reads an Exportify CSV (`Track URI`, `Track Name`, `Artist Name(s)`, `ISRC`), a JSON track list (`spotifyTrackId`, `title`, `artist`, `isrc`, as in AudienceKit's media playlists), or text with one Spotify link a line. Each track takes the file with its Spotify ID in the name, else its ISRC, else its artist and title, else its title. `--missing` writes the tracks with no file to a CSV, a list of what to buy.
 - **Result.** One line per song timed, then a summary: timed, already timed, no lyrics, no audio, failed. A song that fails doesn't stop the rest; the exit code is 1 when any failed.
 
+## A whole music library
+
+`--folder` works on a whole library too, not only a night's set, so songs are timed before anyone plays them:
+
+```sh
+velvet-align --folder ~/Music/Music/Media.localized --dry-run    # what would be timed
+velvet-align --folder ~/Music/Music/Media.localized             # run it again whenever songs are added
+```
+
+- **MusicBrainz.** Each file is identified on MusicBrainz, in the same order as Velvet Display's Song window: its MusicBrainz tag, else its ISRC (the recording closest in length), else a search by artist and title (score 90 or more, length within 10 seconds). The recording's MBID, its works and how it performs them (cover, medley, live) go into the timing file. Velvet Display then shares the timing of a song with no Spotify track by its MBID, and any venue with the same recording finds it.
+- **Rate limit.** MusicBrainz is asked at most once a second, with a User-Agent that names the tool and audiencekit.com and no person. `--musicbrainz-server` points at a local mirror, which has no limit, and `--no-musicbrainz` turns this off.
+- **What it remembers.** The sweep keeps `.velvet-align/library.json` in the Timing folder, with each file's path, size and modification time. A file that was timed, and whose timing file is still there, is skipped without fetching its words again. MusicBrainz is asked about each file once. A file with no lyrics is tried again after a week. A replaced file starts over.
+- **Older timings.** A song timed before MusicBrainz knew it isn't timed again: its file takes the MBID and the name that goes with it.
+- **Sharing.** Velvet Display shares new timing files within a minute while it runs, signed in with the music permission. Songs with a Spotify track are shared by the track, and the rest by their MBID.
+
 ## Output
 
 The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.
