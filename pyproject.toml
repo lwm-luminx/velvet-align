@@ -26,3 +26,6 @@ velvet-align = "velvet_align.cli:main"
 
 [tool.setuptools]
 packages = ["velvet_align"]
+
+[tool.pytest.ini_options]
+markers = ["musicbrainz_web: reaches MusicBrainz's client code (urlopen is replaced)"]

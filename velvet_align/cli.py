@@ -13,12 +13,15 @@ audio files in a folder (``--playlist``, a CSV or JSON track list), skipping son
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, identity, lyrics as lyric_sources, text, timing
+from . import __version__, identity, lyrics as lyric_sources, musicbrainz, text, timing
+from .library import Library, apply_identity
 
 # The Mac App Store build of Velvet Display keeps its folders in its container.
 CONTAINER = Path.home() / "Library/Containers/com.audiencekit.Velvet/Data/Library/Application Support/Velvet Display"
@@ -56,6 +59,11 @@ def parser() -> argparse.ArgumentParser:
                    help="Velvet Display's Lyrics folder, to find the venue's file by name")
     p.add_argument("--musixmatch-key", help="defaults to MUSIXMATCH_API_KEY; words from Musixmatch are never kept")
     p.add_argument("--musicbrainz-dsn", help="a local MusicBrainz mirror (postgres), for the recording's works")
+    p.add_argument("--musicbrainz-server", help="MusicBrainz's web service, or a local mirror's (default "
+                                                "musicbrainz.org, at most one request a second)")
+    p.add_argument("--no-musicbrainz", action="store_true",
+                   help="don't ask MusicBrainz for the recording's ID (it lets Velvet Display share the timing of a "
+                        "song with no Spotify track)")
     p.add_argument("--out", type=Path, default=None, help="Velvet Display's Timing folder")
     p.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
     p.add_argument("--no-separate", action="store_true", help="align against the whole mix, without Demucs")
@@ -132,7 +140,30 @@ class Aligner:
         return lines
 
 
-def prepare(song: Song, args: argparse.Namespace, model: str, out: Path) -> Job | str:
+def identify(song: Song, recording: timing.Recording, args: argparse.Namespace,
+             library: Library | None) -> list[timing.WorkLink]:
+    """The recording's MusicBrainz ID and works from MusicBrainz's web service (asked once per file in a sweep),
+    unless a local mirror or ``--no-musicbrainz`` says otherwise."""
+    if args.no_musicbrainz or args.musicbrainz_dsn:
+        return []
+    known = library.identity(song.audio) if library else None
+    if known is not None:
+        return apply_identity(known, recording)[1]
+    client = getattr(args, "musicbrainz_client", None)
+    if client is None:
+        client = args.musicbrainz_client = musicbrainz.Client(args.musicbrainz_server)
+    try:
+        found = musicbrainz.identify(recording, client)
+    except Exception as error:  # MusicBrainz is optional, and asked again next time
+        print(f"MusicBrainz: {error}", file=sys.stderr)
+        return []
+    method, works = found or (None, [])
+    if library:
+        library.remember_identity(song.audio, method, recording, works)
+    return works
+
+
+def prepare(song: Song, args: argparse.Namespace, model: str, out: Path, library: Library | None = None) -> Job | str:
     """The song's identity, words and timing file, without the models: a Job to align, or why there's nothing to."""
     recording = timing.Recording(title=song.title or "", artist=song.artist, album=song.album, isrc=song.isrc,
                                  musicbrainz_recording_id=song.mbid,
@@ -144,6 +175,9 @@ def prepare(song: Song, args: argparse.Namespace, model: str, out: Path) -> Job 
     if recording.duration is None and duration:
         recording.duration = float(duration)
     works = [timing.WorkLink.parse(spec) for spec in song.works]
+    before = copy.copy(recording)
+    found_works = identify(song, recording, args, library)
+    works = works or found_works
     if args.musicbrainz_dsn and not works:
         try:
             works = identity.musicbrainz_lookup(args.musicbrainz_dsn, recording)
@@ -163,9 +197,34 @@ def prepare(song: Song, args: argparse.Namespace, model: str, out: Path) -> Job 
     for work in works:
         work.lyrics = work.lyrics or f"{words.source}:{text.lyric_version(words.lines)}"
     target = out / timing.file_name(recording, words.lines, model)
+    if not args.force and not target.exists() and recording.key != before.key:
+        relabel(out / timing.file_name(before, words.lines, model), target, recording)
     if target.exists() and not args.force:
+        if library:
+            library.update(song.audio, timed=target.name)
         return CACHED
     return Job(recording, works, words, target, song.audio)
+
+
+def relabel(earlier: Path, target: Path, recording: timing.Recording) -> None:
+    """A song timed before MusicBrainz knew it keeps its timing: the file takes the recording's new identity (its
+    MBID, so Velvet Display can share it) and the name that goes with it, instead of the song being timed again."""
+    if not earlier.exists():
+        return
+    try:
+        document = json.loads(earlier.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    known = document.get("recording") or {}
+    merged = dict(known, **recording.to_json())
+    ids = sorted(set(known.get("spotifyTrackIds") or []) | set(recording.spotify_track_ids))
+    if ids:
+        merged["spotifyTrackIds"] = ids
+    document["recording"] = merged
+    target.write_text(json.dumps(document, ensure_ascii=False, indent=1), encoding="utf-8")
+    earlier.unlink()
+    if earlier.with_suffix(".ttml").exists():
+        earlier.with_suffix(".ttml").rename(target.with_suffix(".ttml"))
 
 
 def write(job: Job, lines: list[dict], model: str) -> str:
@@ -236,23 +295,32 @@ def run_batch(args: argparse.Namespace) -> int:
     out = args.out or default_folder("Timing")
     out.mkdir(parents=True, exist_ok=True)
     aligner = Aligner(args.device, separate)
+    library = Library(out)
     results: dict[str, list[str]] = {}
     for number, song in enumerate(songs, 1):
         name = batch.label(song)
         try:
-            job = prepare(song, args, model, out)
+            skipped = None if args.force else library.skip(song.audio, out)
+            job = skipped or prepare(song, args, model, out, library)
             if isinstance(job, str):
                 outcome = job
+                if job == NO_LYRICS and not skipped:
+                    library.update(song.audio, no_lyrics=int(time.time()))
             elif args.dry_run:
                 outcome = "to time"
             else:
                 print(f"[{number}/{len(songs)}] {name}", file=sys.stderr)
                 print(write(job, aligner.lines(job), model))
+                library.update(song.audio, timed=job.target.name)
                 outcome = TIMED
         except Exception as error:  # one bad file mustn't stop the night's set
             print(f"[{number}/{len(songs)}] {name}: {error}", file=sys.stderr)
             outcome = FAILED
         results.setdefault(outcome, []).append(name)
+        try:
+            library.save()
+        except OSError as error:
+            print(f"Couldn't save what the sweep knows: {error}", file=sys.stderr)
     for track in missing:
         results.setdefault(NO_AUDIO, []).append(batch.label(track))
 
