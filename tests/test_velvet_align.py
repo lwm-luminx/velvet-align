@@ -178,7 +178,7 @@ def test_cli_explains_missing_lyrics(tmp_path: Path, capsys, monkeypatch):
     audio = tmp_path / "song.m4a"
     audio.write_bytes(b"")
     code = cli.main(["--audio", str(audio), "--title", "Nothing", "--lyrics-folder", str(tmp_path),
-                     "--out", str(tmp_path / "Timing")])
+                     "--out", str(tmp_path / "Timing"), "--no-audiencekit"])
     assert code == 3
     assert "No lyrics" in capsys.readouterr().err
 
@@ -270,7 +270,7 @@ def test_batch_skips_timed_songs_and_lists_the_rest(tmp_path: Path, capsys, monk
         return [timing.syllable_line(job.words.lines[0], [], job.words.times[0], None)]
 
     monkeypatch.setattr(cli.Aligner, "lines", fake_lines)
-    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out)]
+    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out), "--no-audiencekit"]
     assert cli.main(args + ["--dry-run"]) == 0
     assert aligned == []
     assert "to time: Idina Menzel - Defying Gravity" in capsys.readouterr().out
@@ -293,3 +293,55 @@ def test_batch_refuses_one_song_flags(tmp_path: Path, capsys):
 
     assert cli.main(["--folder", str(tmp_path), "--title", "Popular"]) == 2
     assert cli.main(["--audio", str(tmp_path / "a.m4a"), "--dry-run"]) == 2
+
+
+def test_words_come_through_velvet_display_when_nothing_else_has_them(tmp_path: Path, capsys, monkeypatch):
+    from velvet_align import cli, proxy
+
+    monkeypatch.delenv("MUSIXMATCH_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "model_name", lambda separate: "test-model")
+    monkeypatch.setattr(cli.Aligner, "lines", lambda self, job: [
+        timing.syllable_line(line, [], time, None) for line, time in zip(job.words.lines, job.words.times)])
+    folder, out = tmp_path / "Set", tmp_path / "Timing"
+    folder.mkdir()
+    (folder / "Idina Menzel - Defying Gravity.m4a").write_bytes(b"")
+    (folder / "Nobody - Wordless.m4a").write_bytes(b"")
+    requests, cache = cli.default_folder("Lyrics Requests"), cli.default_folder("Lyrics Cache")
+
+    # Velvet Display answers while velvet-align waits: synced words for one song, none for the other.
+    def answer(self, timeout, stall=120.0, poll=10.0):
+        cache.mkdir(parents=True, exist_ok=True)
+        for request in requests.glob("*.json"):
+            song = json.loads(request.read_text())
+            if song["title"] == "Defying Gravity":
+                assert song["artist"] == "Idina Menzel"
+                (cache / f"{request.stem}.lrc").write_text("[00:12.50]Something is shining inside me\n")
+            else:
+                (cache / f"{request.stem}.none").write_text("")
+            request.unlink()
+
+    monkeypatch.setattr(proxy.Proxy, "wait", answer)
+    args = ["--folder", str(folder), "--out", str(out), "--lyrics-folder", str(tmp_path / "Lyrics")]
+    assert cli.main(args + ["--dry-run"]) == 0
+    assert "words asked for" in capsys.readouterr().out
+    assert len(list(requests.glob("*.json"))) == 2
+
+    assert cli.main(args) == 0
+    report = capsys.readouterr().out
+    assert "timed 1" in report and "no lyrics: Nobody - Wordless" in report
+    timed = json.loads(next(out.glob("*.json")).read_text())
+    assert timed["lines"][0]["start"] == 12.5
+    assert not list(requests.glob("*.json"))
+
+
+def test_a_cached_answer_is_used_without_asking_again(tmp_path: Path):
+    from velvet_align.proxy import Proxy, key
+
+    recording = timing.Recording(title="On My Own", artist="Lea Salonga")
+    asker = Proxy(tmp_path / "Requests", tmp_path / "Cache")
+    assert asker.cached(recording) is None
+    assert asker.request(recording) and asker.pending() == 1
+    (tmp_path / "Cache").mkdir()
+    (tmp_path / "Cache" / f"{key(recording)}.txt").write_text("First word line\nSecond word line\n")
+    words = asker.cached(recording)
+    assert words.lines == ["First word line", "Second word line"] and words.source == "audiencekit"

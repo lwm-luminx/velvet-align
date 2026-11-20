@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, identity, lyrics as lyric_sources, musicbrainz, text, timing
+from .proxy import Proxy
 from .library import Library, apply_identity
 
 # The Mac App Store build of Velvet Display keeps its folders in its container.
@@ -58,6 +59,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lyrics-folder", type=Path, default=None,
                    help="Velvet Display's Lyrics folder, to find the venue's file by name")
     p.add_argument("--musixmatch-key", help="defaults to MUSIXMATCH_API_KEY; words from Musixmatch are never kept")
+    p.add_argument("--no-audiencekit", action="store_true",
+                   help="don't ask AudienceKit (through Velvet Display) for words this Mac has no source for")
     p.add_argument("--musicbrainz-dsn", help="a local MusicBrainz mirror (postgres), for the recording's works")
     p.add_argument("--musicbrainz-server", help="MusicBrainz's web service, or a local mirror's (default "
                                                 "musicbrainz.org, at most one request a second)")
@@ -86,6 +89,8 @@ def model_name(separate: bool) -> str:
 
 # What became of one song.
 TIMED, CACHED, NO_LYRICS, NO_AUDIO, FAILED = "timed", "already timed", "no lyrics", "no audio", "failed"
+# Words asked of AudienceKit through Velvet Display, not here yet.
+REQUESTED = "words asked for"
 
 
 @dataclass
@@ -192,6 +197,12 @@ def prepare(song: Song, args: argparse.Namespace, model: str, out: Path, library
         words = lyric_sources.from_folder(folder, recording.title, recording.artist, recording.spotify_track_ids)
     if words is None:
         words = lyric_sources.from_musixmatch(recording.title, recording.artist, recording.duration, args.musixmatch_key)
+    if words is None and not args.no_audiencekit:
+        proxy = Proxy(default_folder("Lyrics Requests"), default_folder("Lyrics Cache"))
+        cached = proxy.cached(recording)
+        if cached is None and proxy.request(recording):
+            return REQUESTED
+        words = cached if isinstance(cached, lyric_sources.Lyrics) else None
     if words is None or not words.lines:
         return NO_LYRICS
     for work in works:
@@ -255,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or default_folder("Timing")
     out.mkdir(parents=True, exist_ok=True)
     job = prepare(song, args, model, out)
+    if job == REQUESTED:
+        print("Asked AudienceKit for the words through Velvet Display (it must be running and signed in): run this "
+              "again in a minute.", file=sys.stderr)
+        return 3
     if job == NO_LYRICS:
         print("No lyrics: give --lyrics, put the venue's file in the Lyrics folder, or set MUSIXMATCH_API_KEY.",
               file=sys.stderr)
@@ -297,7 +312,9 @@ def run_batch(args: argparse.Namespace) -> int:
     aligner = Aligner(args.device, separate)
     library = Library(out)
     results: dict[str, list[str]] = {}
-    for number, song in enumerate(songs, 1):
+    requested: list[Song] = []
+
+    def one(number: int, song: Song, total: int) -> str:
         name = batch.label(song)
         try:
             identifying = not (args.no_musicbrainz or args.musicbrainz_dsn)
@@ -310,18 +327,36 @@ def run_batch(args: argparse.Namespace) -> int:
             elif args.dry_run:
                 outcome = "to time"
             else:
-                print(f"[{number}/{len(songs)}] {name}", file=sys.stderr)
+                print(f"[{number}/{total}] {name}", file=sys.stderr)
                 print(write(job, aligner.lines(job), model))
                 library.update(song.audio, timed=job.target.name)
                 outcome = TIMED
         except Exception as error:  # one bad file mustn't stop the night's set
-            print(f"[{number}/{len(songs)}] {name}: {error}", file=sys.stderr)
+            print(f"[{number}/{total}] {name}: {error}", file=sys.stderr)
             outcome = FAILED
-        results.setdefault(outcome, []).append(name)
         try:
             library.save()
         except OSError as error:
             print(f"Couldn't save what the sweep knows: {error}", file=sys.stderr)
+        return outcome
+
+    for number, song in enumerate(songs, 1):
+        outcome = one(number, song, len(songs))
+        if outcome == REQUESTED:
+            requested.append(song)
+        else:
+            results.setdefault(outcome, []).append(batch.label(song))
+    if requested and not args.dry_run:
+        # Velvet Display answers the requests while it runs; then the songs whose words came are timed.
+        proxy = Proxy(default_folder("Lyrics Requests"), default_folder("Lyrics Cache"))
+        print(f"Waiting for AudienceKit's words for {len(requested)} songs, through Velvet Display…", file=sys.stderr)
+        proxy.wait(timeout=60 + 3 * len(requested))
+        for number, song in enumerate(requested, 1):
+            outcome = one(number, song, len(requested))
+            results.setdefault(outcome, []).append(batch.label(song))
+    else:
+        for song in requested:
+            results.setdefault(REQUESTED, []).append(batch.label(song))
     for track in missing:
         results.setdefault(NO_AUDIO, []).append(batch.label(track))
 

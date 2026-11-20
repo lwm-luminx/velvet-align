@@ -125,7 +125,8 @@ def test_a_sweep_asks_once_relabels_old_timings_and_skips_what_it_knows(tmp_path
         return [timing.syllable_line(job.words.lines[0], [], job.words.times[0], None)]
 
     monkeypatch.setattr(cli.Aligner, "lines", fake_lines)
-    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out)]
+    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out),
+            "--no-audiencekit"]
     assert cli.main(args) == 0
     assert aligned == ["Defying Gravity"]
     assert "timed 1, already timed 1, no lyrics 1" in capsys.readouterr().out
@@ -200,7 +201,8 @@ def test_a_song_timed_while_musicbrainz_was_down_is_identified_next_time(tmp_pat
         raise OSError("503 Service Unavailable")
 
     monkeypatch.setattr(musicbrainz.Client, "get", down)
-    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out)]
+    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out),
+            "--no-audiencekit"]
     assert cli.main(args) == 0
     assert "timed 1" in capsys.readouterr().out
     assert "musicbrainzRecordingId" not in json.loads(next(out.glob("*.json")).read_text())["recording"]
