@@ -345,3 +345,61 @@ def test_a_cached_answer_is_used_without_asking_again(tmp_path: Path):
     (tmp_path / "Cache" / f"{key(recording)}.txt").write_text("First word line\nSecond word line\n")
     words = asker.cached(recording)
     assert words.lines == ["First word line", "Second word line"] and words.source == "audiencekit"
+
+
+def test_a_song_marked_as_badly_timed_is_timed_again_the_other_way(tmp_path: Path, capsys, monkeypatch):
+    from velvet_align import cli
+
+    monkeypatch.delenv("MUSIXMATCH_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "model_name", lambda separate: "test-model" + (" htdemucs" if separate else ""))
+    folder, lyrics_folder, out = tmp_path / "Set", tmp_path / "Lyrics", tmp_path / "Timing"
+    for path in (folder, lyrics_folder, out):
+        path.mkdir()
+    (folder / "Some Singer - Placeholder Song.m4a").write_bytes(b"")
+    (lyrics_folder / "Some Singer - Placeholder Song.lrc").write_text("[00:12.50]First placeholder line\n")
+    separations = []
+
+    def fake_lines(self, job):
+        separations.append(job.separate)
+        return [timing.syllable_line(job.words.lines[0], [], job.words.times[0], None)]
+
+    monkeypatch.setattr(cli.Aligner, "lines", fake_lines)
+    args = ["--folder", str(folder), "--lyrics-folder", str(lyrics_folder), "--out", str(out), "--no-audiencekit"]
+    assert cli.main(args) == 0
+    assert separations == [None]
+    [timed] = out.glob("*.json")
+
+    # Velvet Display's Bad Timing: the timing moves to Rejected and a request names the model that made it.
+    (out / "Rejected").mkdir()
+    timed.rename(out / "Rejected" / timed.name)
+    (out / "Redo").mkdir()
+    request = out / "Redo" / "placeholder.json"
+    request.write_text(json.dumps({"recording": {"title": "Placeholder Song", "artist": "Some Singer"},
+                                   "model": "test-model htdemucs", "lines": False}))
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    assert separations == [None, False]
+    assert "Timed again against the whole mix" in capsys.readouterr().out + capsys.readouterr().err
+    assert not request.exists()
+    [again] = out.glob("*.json")
+    assert json.loads(again.read_text())["model"] == "test-model"
+
+    # Done: the next run leaves it alone.
+    assert cli.main(args) == 0
+    assert separations == [None, False]
+
+
+def test_redo_requests_match_by_any_id_and_flip_the_separation(tmp_path: Path):
+    from velvet_align import redo
+
+    (tmp_path / "Redo").mkdir()
+    (tmp_path / "Redo" / "a.json").write_text(json.dumps(
+        {"recording": {"title": "X", "spotifyTrackIds": ["4cOdK2wGLETKBW3PvgPWqT"], "isrc": "GB-AHT-03-00412"},
+         "model": "velvet-align/1 wav2vec2"}))
+    (tmp_path / "Redo" / "broken.json").write_text("{")
+    [request] = redo.requests(tmp_path)
+    assert request.matches(timing.Recording(title="Other", isrc="GBAHT0300412"))
+    assert request.matches(timing.Recording(title="Other", spotify_track_ids=["4cOdK2wGLETKBW3PvgPWqT"]))
+    assert not request.matches(timing.Recording(title="Other", artist="Someone"))
+    assert request.separate(default=False, separator="htdemucs") is True
+    assert redo.find(tmp_path, timing.Recording(title="Y")) is None

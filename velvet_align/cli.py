@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, identity, lyrics as lyric_sources, musicbrainz, text, timing
+from . import __version__, identity, lyrics as lyric_sources, musicbrainz, redo, text, timing
 from .proxy import Proxy
 from .library import Library, apply_identity
 
@@ -114,6 +114,9 @@ class Job:
     words: lyric_sources.Lyrics
     target: Path
     audio: Path
+    # A redo of a timing the venue marked as bad: the separation setting to use instead, and the request to clear.
+    separate: bool | None = None
+    redo: redo.Request | None = None
 
 
 class Aligner:
@@ -132,7 +135,8 @@ class Aligner:
             self.on = audio.device(self.requested)
             print(f"{'Separating and aligning' if self.separate else 'Aligning'} on {self.on}…", file=sys.stderr)
             self.characters = audio.Characters(self.on)
-        samples = audio.vocals(job.audio, self.on) if self.separate else audio.mixed(job.audio)
+        separate = self.separate if job.separate is None else job.separate
+        samples = audio.vocals(job.audio, self.on) if separate else audio.mixed(job.audio)
         log_probs = self.characters.log_probs(samples)
         words = job.words
         aligned = align.align_lines(words.lines, words.times, log_probs, self.characters.token,
@@ -207,6 +211,15 @@ def prepare(song: Song, args: argparse.Namespace, model: str, out: Path, library
         return NO_LYRICS
     for work in works:
         work.lyrics = work.lyrics or f"{words.source}:{text.lyric_version(words.lines)}"
+    redone = redo.find(out, recording)
+    if redone is not None:
+        # The venue marked this song's timing as bad (Velvet Display's Bad Timing): time it the other way.
+        from . import audio
+
+        separate = redone.separate(not args.no_separate, audio.SEPARATOR)
+        model = model_name(separate)
+        return Job(recording, works, words, out / timing.file_name(recording, words.lines, model), song.audio,
+                   separate=separate, redo=redone)
     target = out / timing.file_name(recording, words.lines, model)
     if not args.force and not target.exists() and recording.key != before.key:
         relabel(out / timing.file_name(before, words.lines, model), target, recording)
@@ -239,13 +252,18 @@ def relabel(earlier: Path, target: Path, recording: timing.Recording) -> None:
 
 
 def write(job: Job, lines: list[dict], model: str) -> str:
+    if job.separate is not None:
+        model = model_name(job.separate)
     document = timing.document(job.recording, job.works, job.words.lines, lines, model)
     job.target.write_text(json.dumps(document, ensure_ascii=False, indent=1), encoding="utf-8")
     if job.words.venue_owned:
         job.target.with_suffix(".ttml").write_text(
             timing.ttml(job.words.lines, lines, job.recording.title, job.recording.artist), encoding="utf-8")
+    if job.redo is not None:
+        job.redo.done()
     flagged = sum(1 for line in lines if line.get("flag"))
-    return (f"Timed {sum(1 for line in lines if line['syllables'])} lines"
+    return (("Timed again " + ("against the vocal stem" if job.separate else "against the whole mix") + ": "
+             if job.redo is not None else "") + f"Timed {sum(1 for line in lines if line['syllables'])} lines"
             + (f", {flagged} flagged to check" if flagged else "") + f": {job.target}")
 
 
