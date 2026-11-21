@@ -61,6 +61,21 @@ velvet-align --folder ~/Music/Music/Media.localized             # run it again w
 - **Older timings.** A song timed before MusicBrainz knew it isn't timed again: its file takes the MBID and the name that goes with it.
 - **Sharing.** Velvet Display shares new timing files within a minute while it runs, signed in with the music permission. Songs with a Spotify track are shared by the track, and the rest by their MBID.
 
+## From Velvet Display
+
+Velvet Display is sandboxed, so it can't start the aligner itself. Run the aligner once in the background instead:
+
+```sh
+velvet-align --install-agent      # a launchd agent: runs now and at every login
+velvet-align --uninstall-agent    # stops and removes it
+```
+
+Then **Time These Songs** (setup, Music folder) or **Display › Time a Folder of Songs…** hands it a folder:
+- Velvet Display writes a job to `Velvet Display/Timing Jobs`.
+- The agent times the folder's songs and keeps `<job>.status.json` up to date. Velvet Display shows progress from it.
+- Whenever a song is marked as badly timed, the agent goes through the folders it has already timed again, so that song is timed the other way.
+- Log: `~/Library/Logs/velvet-align.log`.
+
 ## Output
 
 The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.

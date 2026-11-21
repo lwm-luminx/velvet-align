@@ -40,6 +40,12 @@ def parser() -> argparse.ArgumentParser:
     source.add_argument("--audio", type=Path, help="the song, from a file the venue owns")
     source.add_argument("--folder", type=Path,
                         help="time every audio file in this folder (and its subfolders), skipping songs already timed")
+    source.add_argument("--watch", action="store_true",
+                        help="run in the background, timing the folders Velvet Display hands over (its Time These "
+                             "Songs button) and songs marked as badly timed")
+    source.add_argument("--install-agent", action="store_true",
+                        help="start --watch now and at every login (a launchd agent), so Velvet Display can time folders")
+    source.add_argument("--uninstall-agent", action="store_true", help="stop and remove that launchd agent")
     p.add_argument("--playlist", type=Path,
                    help="with --folder: only this playlist's tracks, in its order, matched to the folder's files; a "
                         "CSV (Exportify's columns) or JSON track list with Spotify IDs, titles, artists, ISRCs")
@@ -269,6 +275,21 @@ def write(job: Job, lines: list[dict], model: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.install_agent or args.uninstall_agent:
+        from . import agent
+
+        if args.uninstall_agent:
+            agent.uninstall()
+            print("Stopped and removed the background aligner.")
+        else:
+            print(f"The background aligner runs now and at every login ({agent.install()}). Velvet Display's Time "
+                  "These Songs button hands it folders; its log is ~/Library/Logs/velvet-align.log.")
+        return 0
+    if args.watch:
+        from . import agent
+
+        agent.watch(default_folder("Timing Jobs"), args.out or default_folder("Timing"), folder_runner(args))
+        return 0
     if args.folder is not None:
         return run_batch(args)
     if args.playlist or args.missing or args.dry_run:
@@ -299,7 +320,18 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def run_batch(args: argparse.Namespace) -> int:
+def folder_runner(args: argparse.Namespace):
+    """The background agent's way to time a folder: the batch, with this run's other settings."""
+
+    def run(folder: Path, playlist: Path | None, force: bool, progress) -> int:
+        return run_batch(argparse.Namespace(**{**vars(args), "folder": folder, "playlist": playlist,
+                                               "force": force or args.force, "missing": None, "dry_run": False,
+                                               "watch": False}), progress)
+
+    return run
+
+
+def run_batch(args: argparse.Namespace, progress=None) -> int:
     """A night's set: every song in the folder, or the playlist's songs found there, one after another with the
     models loaded once. A song that fails is reported and the rest go on."""
     from . import batch
@@ -334,6 +366,8 @@ def run_batch(args: argparse.Namespace) -> int:
 
     def one(number: int, song: Song, total: int) -> str:
         name = batch.label(song)
+        if progress:
+            progress(number, total, name, None)
         try:
             identifying = not (args.no_musicbrainz or args.musicbrainz_dsn)
             skipped = None if args.force else library.skip(song.audio, out, identifying)
@@ -356,6 +390,8 @@ def run_batch(args: argparse.Namespace) -> int:
             library.save()
         except OSError as error:
             print(f"Couldn't save what the sweep knows: {error}", file=sys.stderr)
+        if progress:
+            progress(number, total, name, outcome)
         return outcome
 
     for number, song in enumerate(songs, 1):

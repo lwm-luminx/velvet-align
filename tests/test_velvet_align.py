@@ -403,3 +403,65 @@ def test_redo_requests_match_by_any_id_and_flip_the_separation(tmp_path: Path):
     assert not request.matches(timing.Recording(title="Other", artist="Someone"))
     assert request.separate(default=False, separator="htdemucs") is True
     assert redo.find(tmp_path, timing.Recording(title="Y")) is None
+
+
+def test_the_agent_times_velvet_displays_jobs_and_reports_progress(tmp_path: Path):
+    from velvet_align import agent
+
+    jobs, out, music = tmp_path / "Timing Jobs", tmp_path / "Timing", tmp_path / "Music"
+    for path in (jobs, out, music):
+        path.mkdir()
+    (jobs / "abc.json").write_text(json.dumps({"id": "abc", "folder": str(music), "at": 1}))
+    seen = []
+
+    def run_folder(folder, playlist, force, progress):
+        seen.append(folder)
+        progress(1, 2, "Some Singer - Placeholder Song", None)
+        status = json.loads((jobs / "abc.status.json").read_text())
+        assert status["state"] == "running" and status["song"] == "Some Singer - Placeholder Song"
+        progress(1, 2, "Some Singer - Placeholder Song", "timed")
+        progress(2, 2, "Nobody - Wordless", "no lyrics")
+        return 0
+
+    assert agent.tick(jobs, out, run_folder)
+    status = json.loads((jobs / "abc.status.json").read_text())
+    assert status["state"] == "done" and status["counts"] == {"timed": 1, "no lyrics": 1} and status["total"] == 2
+    assert json.loads((jobs / "agent.json").read_text())["version"]
+    assert agent.folders(jobs) == [str(music)]
+    # Done jobs aren't run again, and with nothing to redo the agent rests.
+    assert not agent.tick(jobs, out, run_folder)
+    assert seen == [music]
+
+    # A song marked as badly timed sends the agent through the folders it knows again.
+    (out / "Redo").mkdir()
+    request = out / "Redo" / "song.json"
+    request.write_text(json.dumps({"recording": {"title": "Placeholder Song"}, "model": "m"}))
+
+    def redo_folder(folder, playlist, force, progress):
+        seen.append(folder)
+        request.unlink()
+        return 0
+
+    assert agent.tick(jobs, out, redo_folder)
+    assert seen == [music, music]
+    assert json.loads((jobs / "redo.status.json").read_text())["state"] == "done"
+
+
+def test_the_agent_marks_a_missing_folder_failed_and_installs_a_launch_agent(tmp_path: Path, monkeypatch):
+    from velvet_align import agent
+
+    jobs = tmp_path / "Timing Jobs"
+    jobs.mkdir()
+    (jobs / "gone.json").write_text(json.dumps({"folder": str(tmp_path / "nowhere")}))
+    assert agent.tick(jobs, tmp_path / "Timing", lambda *a: 0)
+    assert json.loads((jobs / "gone.status.json").read_text())["state"] == "failed"
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(agent.Path, "home", lambda: tmp_path)
+    calls = []
+    path = agent.install(python="/usr/bin/python3", launchctl=calls.append)
+    import plistlib
+
+    plist = plistlib.loads(path.read_bytes())
+    assert plist["ProgramArguments"] == ["/usr/bin/python3", "-m", "velvet_align.cli", "--watch"]
+    assert [c[1] for c in calls] == ["bootout", "bootstrap"]
