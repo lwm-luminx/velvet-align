@@ -1,5 +1,5 @@
 {
- "about": "Public domain songs for velvet-align's tests. Nothing here is copied into the repository: fetch.py downloads each text and recording from its source into .cache/ (git-ignored) and checks it against the pinned sha256. Lyrics come from Wikisource's raw wikitext (<poem> blocks); recordings from Wikimedia Commons. US public domain: published before 1931 (works) and before 1926 (sound recordings).",
+ "about": "Public domain songs for velvet-align's tests. Nothing here is copied into the repository: examples/fetch_public_domain.rs (cargo run --example fetch_public_domain) downloads each text and recording from its source into .cache/ (git-ignored) and checks it against the pinned sha256. Lyrics come from Wikisource's raw wikitext (<poem> blocks); recordings from Wikimedia Commons. US public domain: published before 1931 (works) and before 1926 (sound recordings).",
  "songs": [
   {
    "id": "daisy-bell",

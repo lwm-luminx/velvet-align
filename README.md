@@ -13,22 +13,39 @@ velvet-align is a timing tool, not a source of music or lyrics, and it does not 
 - **Your responsibility.** Whether a venue may play a recording and show its words in public is between the venue, its performing-rights and lyric licenses, and the rights holders. This repository holds no lyrics or audio, and its tests use made-up lines.
 
 1. **Vocal stem.** Demucs (`htdemucs`) separates the vocals so the backing track doesn't disturb the alignment.
-2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-960h-lv60-self`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`velvet_align/ctc.py`). With line timing (an LRC file), each line is aligned inside its own window and checked against it.
-3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. When `cmudict` is installed, CMUdict's syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
+2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-960h-lv60-self`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`src/ctc.rs`). With line timing (an LRC file), each line is aligned inside its own window and checked against it.
+3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. Given CMUdict's dictionary file (`--cmudict`, or `VELVET_ALIGN_CMUDICT`), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
 4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
 
-PyTorch runs the models on Apple Silicon's GPU (Metal, `mps`).
+velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), with Core ML on a Mac, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in `archive/python` (it exports the models, below).
 
 ## Install
 
 ```sh
-brew install chromaprint            # fpcalc, for the recording's fingerprint
-pipx install --python 3.12 "velvet-align[all] @ git+https://github.com/lwm-luminx/velvet-align"
+brew install onnxruntime chromaprint       # ONNX Runtime for the models; fpcalc for the recording's fingerprint
+cargo install --git https://github.com/lwm-luminx/velvet-align
 ```
 
-The tool needs Python 3.10 to 3.14, because Demucs's dependencies don't build on 3.15 yet. The first run downloads the models (about 1.5 GB).
+Then put the models in `~/Library/Application Support/velvet-align/models` (or pass `--models`, or set `VELVET_ALIGN_MODELS_DIR`).
 
-The extras are optional: `align` (the models), `tags` (mutagen), `cmudict`, `musicbrainz` (a local mirror over PostgreSQL), and `all`.
+### Models
+
+The models folder holds four files: `wav2vec2.onnx` and `wav2vec2.json`, and `htdemucs.onnx` and `htdemucs.json`. `archive/python/export_onnx.py` makes them once from the original PyTorch models, and checks each export against PyTorch before it writes the JSON:
+
+```sh
+python3 -m venv /tmp/export && /tmp/export/bin/pip install torch torchaudio "transformers<5" demucs onnx onnxruntime
+/tmp/export/bin/python archive/python/export_onnx.py ~/Library/Application\ Support/velvet-align/models
+```
+
+Demucs's spectrogram and its inverse are done in Rust, as Demucs does them, because ONNX has no inverse STFT; the ONNX file is the network between them.
+
+### ONNX Runtime
+
+velvet-align loads ONNX Runtime's library when it first needs the models, so the program and the library build without it. It looks in `ORT_DYLIB_PATH`, then beside the program and in an app's `Frameworks` folder (Arbiter ships `libonnxruntime.dylib` there), then Homebrew's `/opt/homebrew/lib` and `/usr/local/lib`. `--device cpu` turns Core ML off.
+
+### Build options
+
+`cargo build --release` builds `velvet-align` and the library (`libvelvet_align.a` and `libvelvet_align.dylib`). Features: `models` (on by default: ONNX Runtime and audio decoding; without it the tool can identify, find words and `--dry-run`, but not time) and `mirror` (a local MusicBrainz mirror over PostgreSQL, `--musicbrainz-dsn`).
 
 ## Run
 
@@ -41,7 +58,7 @@ velvet-align --audio "Defying Gravity.m4a" --title "Defying Gravity" --artist "I
 
 - **Words.** Taken from `--lyrics FILE` (LRC, TTML or text), else the venue's file in the Lyrics folder, else Musixmatch with `MUSIXMATCH_API_KEY`, else AudienceKit's (below). Musixmatch's words are used for the alignment and never written down by velvet-align. Lyrics are never scraped.
 - **Words through AudienceKit.** A Mac with no Musixmatch key gets the words through AudienceKit, which fetches them with its own key and keeps them. velvet-align signs in nowhere, so it leaves a request in `~/Library/Application Support/Velvet Display/Lyrics Requests` and Velvet Display (signed in with the music permission) answers it into `Lyrics Cache` (`<key>.lrc`, `<key>.txt`, or `<key>.none` when AudienceKit has none). A folder sweep waits for the answers at its end and times the songs whose words came; a single `--audio` run exits 3 and finds them next time. `--no-audiencekit` turns this off.
-- **Identity.** Read from the file's tags (ISRC, MusicBrainz recording ID, barcode; needs `mutagen`), plus the Chromaprint fingerprint. Pass `--musicbrainz-dsn` to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.
+- **Identity.** Read from the file's tags (ISRC, MusicBrainz recording ID, barcode), plus the Chromaprint fingerprint. With the `mirror` feature, pass `--musicbrainz-dsn` to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.
 - **Works.** Medleys and covers can be given with `--work "title=Bring Him Home,kind=medley,start=0,end=105"`. Repeat it for each work. A mashup (overlapping works) is shown with attribution only.
 
 ## A night's set
@@ -88,6 +105,25 @@ Then **Time These Songs** (setup, Music folder) or **Display › Time a Folder o
 - Whenever a song is marked as badly timed, the agent goes through the folders it has already timed again, so that song is timed the other way.
 - Log: `~/Library/Logs/velvet-align.log`.
 
+`--install-agent` remembers `--out`, `--models`, `--cmudict`, `--lyrics-folder`, `--no-separate` and `--no-musicbrainz` for the agent.
+
+## In an app (Velvet Display, Arbiter)
+
+The library has a small C interface (`include/velvet_align.h`), so an app can time songs itself, with no Python and no separate program. Requests and answers are JSON:
+
+```c
+char *answer = velvet_align_time_song("{\"audio\": \"/path/song.m4a\", \"lyricsFile\": \"/path/song.lrc\", "
+                                      "\"out\": \"/path/Timing\", \"models\": \"/path/models\"}");
+/* {"outcome": "timed", "file": ".../<key>.json", "message": "...", "document": {...the timing file...}} */
+velvet_align_free_string(answer);
+```
+
+- `velvet_align_time_song`: one song. The words can be a file (`lyricsFile`) or the lines themselves (`lines`, with `times` for line timing), so an app can hand over words it already has. The answer carries the timing document.
+- `velvet_align_time_folder`: a folder or a playlist, with a progress callback as each song starts and ends.
+- The models are loaded on the first song and kept for the next. Every string returned is freed with `velvet_align_free_string`.
+
+Link `libvelvet_align.a` (with the system libraries `cargo rustc --release --lib --crate-type staticlib -- --print native-static-libs` lists), and ship `libonnxruntime.dylib` in the app's `Frameworks`. A sandboxed app needs read access to the audio and models and write access to the Timing folder; it reaches MusicBrainz only with the network client entitlement (or pass `noMusicbrainz`).
+
 ## Output
 
 The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.
@@ -96,22 +132,19 @@ The file keeps times and line digests, never the words. Velvet Display joins the
 
 ## Third-party licenses
 
-velvet-align's own code is MIT. It bundles no models, audio or lyrics; it installs these from PyPI and downloads the models on first run:
+velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust dependencies are all permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 for webpki-roots' certificate list) except these:
 
 | Component | Used for | License |
 | --- | --- | --- |
-| numpy | everything | BSD-3-Clause |
-| PyTorch, torchaudio, torchcodec | running the models | BSD-style |
-| Hugging Face transformers | loading wav2vec2 | Apache-2.0 |
-| Demucs and its `htdemucs` weights | the vocal stem | MIT |
+| Symphonia | decoding audio | MPL-2.0 (file-level copyleft: changes to its own files stay MPL; linking is fine) |
+| ONNX Runtime (loaded at run time, not linked) | running the models | MIT |
+| Demucs `htdemucs` weights | the vocal stem | MIT |
 | `facebook/wav2vec2-large-960h-lv60-self` weights | letter probabilities | Apache-2.0 |
-| soundfile | reading audio | BSD-3-Clause |
 | Chromaprint `fpcalc` (Homebrew, run as a separate program) | the recording's fingerprint | LGPL-2.1 |
-| mutagen (`tags` extra) | reading the file's tags | GPL-2.0-or-later |
-| cmudict (`cmudict` extra) | syllable counts | GPL-3.0-or-later (package); BSD-2-Clause (dictionary) |
-| psycopg (`musicbrainz` extra) | a local MusicBrainz mirror | LGPL-3.0 |
+| CMUdict dictionary file (optional, `--cmudict`) | syllable counts | BSD-2-Clause |
+| PyTorch, transformers, Demucs (only to export the models, `archive/python`) | making the ONNX files | BSD-style, Apache-2.0, MIT |
 
-The `tags` and `cmudict` extras are GPL. They are optional and installed only when you ask for them; velvet-align works without them (names come from file names, and syllables from spelling rules). If you redistribute velvet-align together with them, follow their licenses for that bundle. The AcoustID web service is free only for non-commercial use, so velvet-align never calls it. MusicBrainz data is CC0 (core data).
+The Python tool's GPL extras (mutagen for tags, the cmudict package) are gone: tags are read with lofty (MIT/Apache-2.0), and CMUdict is read from its dictionary file. `cargo license` lists every dependency. The AcoustID web service is free only for non-commercial use, so velvet-align never calls it. MusicBrainz data is CC0 (core data).
 
 ## Contributing
 
@@ -120,15 +153,17 @@ Issues and pull requests are welcome. Please keep copyrighted lyrics and audio o
 ## Test
 
 ```sh
-pip install -e ".[test]" && pytest -q
+cargo test
 ```
 
-The tests use made-up lines, plus real public domain songs that are never committed: `tests/public_domain/songs.json` lists each song's source (words from Wikisource, recordings from Wikimedia Commons, US public domain) and its sha256, and `fetch.py` downloads them into `tests/public_domain/.cache/`. Without them those tests are skipped.
+The tests need no models: the aligner runs on made-up probabilities and a stand-in for the models. They use made-up lines, plus real public domain songs that are never committed: `tests/public_domain/songs.json` lists each song's source (words from Wikisource, recordings from Wikimedia Commons, US public domain) and its sha256, and `examples/fetch_public_domain.rs` downloads them into `tests/public_domain/.cache/`. Without them those tests pass without checking anything, and say so.
 
 ```sh
-python tests/public_domain/fetch.py                       # words and recordings, checked against songs.json
-pytest -q                                                 # the model-free tests, public domain songs included
-VELVET_ALIGN_MODELS=1 pytest -q -s tests/test_public_domain_models.py   # end to end with the models (slow)
+cargo run --example fetch_public_domain                    # words and recordings, checked against songs.json
+cargo test                                                 # the model-free tests, public domain songs included
+VELVET_ALIGN_MODELS=1 cargo test --release --test public_domain_models -- --nocapture   # end to end with the models
 ```
 
-The end-to-end run times each public domain recording against the vocal stem and the whole mix, and checks that the lines come in order, at least 80% of them unflagged. A song with `reference.line_starts` in songs.json (measured by ear) is also checked to within half a second. To add a song, add its Wikisource page and Commons file to songs.json, then `fetch.py --pin` and review the diff.
+The end-to-end run times each public domain recording against the vocal stem and the whole mix, and checks that the lines come in order, at least 80% of them unflagged. A song with `reference.line_starts` in songs.json (measured by ear) is also checked to within half a second. To add a song, add its Wikisource page and Commons file to songs.json, then `cargo run --example fetch_public_domain -- --pin` and review the diff.
+
+To check the Rust tool against the Python one on the same song, time it with both and compare: `python archive/python/compare_timing.py python.json rust.json`.

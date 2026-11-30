@@ -1,0 +1,460 @@
+//! Timing songs: one song's identity, words and timing file (`prepare`), the alignment (`Aligner`), writing the
+//! Velvet JSON (`write`), and a night's set or a whole library (`run_batch`). The command line, the background agent
+//! and the C library for Velvet Display and Arbiter all come through here.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::library::{Library, apply_identity, unix_now};
+use crate::lyrics::{self, Lyrics};
+use crate::proxy::{Cached, Proxy};
+use crate::timing::{self, Line, Recording, WorkLink};
+use crate::{batch, identity, musicbrainz, redo, text};
+
+/// What became of one song.
+pub const TIMED: &str = "timed";
+pub const CACHED: &str = "already timed";
+pub const NO_LYRICS: &str = "no lyrics";
+pub const NO_AUDIO: &str = "no audio";
+pub const FAILED: &str = "failed";
+/// Words asked of AudienceKit through Velvet Display, not here yet.
+pub const REQUESTED: &str = "words asked for";
+
+pub const SEPARATOR: &str = "htdemucs";
+pub const ACOUSTIC_MODEL: &str = "wav2vec2-large-960h-lv60-self";
+
+/// The Mac App Store build of Velvet Display keeps its folders in its container.
+pub fn default_folder(name: &str) -> PathBuf {
+    let home = dirs::home_dir().unwrap_or_default();
+    let container =
+        home.join("Library/Containers/com.audiencekit.Velvet/Data/Library/Application Support/Velvet Display");
+    let base = if container.exists() { container } else { home.join("Library/Application Support/Velvet Display") };
+    base.join(name)
+}
+
+/// The model string the timing file records (and its cache key includes): changing the models makes a new file.
+pub fn model_name(separate: bool) -> String {
+    let mut parts = vec![format!("velvet-align/{}", env!("CARGO_PKG_VERSION"))];
+    if separate {
+        parts.push(SEPARATOR.into());
+    }
+    parts.push(ACOUSTIC_MODEL.into());
+    if text::cmudict().is_some() {
+        parts.push("cmudict".into());
+    }
+    parts.join(" ")
+}
+
+/// One song to time: its audio file and what's known of it before its tags are read.
+#[derive(Clone, Debug, Default)]
+pub struct Song {
+    pub audio: PathBuf,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub isrc: Option<String>,
+    pub mbid: Option<String>,
+    pub spotify_track_ids: Vec<String>,
+    pub works: Vec<String>,
+    pub lyrics: Option<PathBuf>,
+    /// Words handed over directly (the C library's callers), instead of a file.
+    pub words: Option<Lyrics>,
+}
+
+#[derive(Debug)]
+pub struct Job {
+    pub recording: Recording,
+    pub works: Vec<WorkLink>,
+    pub words: Lyrics,
+    pub target: PathBuf,
+    pub audio: PathBuf,
+    /// A redo of a timing the venue marked as bad: the separation setting to use instead, and the request to clear.
+    pub separate: Option<bool>,
+    pub redo: Option<redo::Request>,
+}
+
+/// Why a song needs no aligning: one of the outcomes above.
+pub enum Prepared {
+    Job(Box<Job>),
+    Outcome(&'static str),
+}
+
+/// The settings of a run (the command line's flags).
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub lyrics_folder: Option<PathBuf>,
+    pub musixmatch_key: Option<String>,
+    pub no_audiencekit: bool,
+    pub musicbrainz_dsn: Option<String>,
+    pub musicbrainz_server: Option<String>,
+    pub no_musicbrainz: bool,
+    pub out: Option<PathBuf>,
+    pub device: String,
+    pub no_separate: bool,
+    pub force: bool,
+    pub models: Option<PathBuf>,
+    pub dry_run: bool,
+}
+
+impl Options {
+    pub fn out(&self) -> PathBuf {
+        self.out.clone().unwrap_or_else(|| default_folder("Timing"))
+    }
+}
+
+/// The aligner: per-line timing for a job's words in its audio. The models live behind it, loaded once for however
+/// many songs.
+pub trait Aligner {
+    fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String>;
+}
+
+/// Lines from aligned characters, with each line checked against the next line's time.
+pub fn timed_lines(words: &Lyrics, aligned: &[Vec<timing::CharTime>]) -> Vec<Line> {
+    words
+        .lines
+        .iter()
+        .zip(aligned)
+        .enumerate()
+        .map(|(i, (line, chars))| {
+            let following = words.times[i + 1..].iter().find_map(|t| *t);
+            timing::syllable_line(line, chars, words.times[i], following, None)
+        })
+        .collect()
+}
+
+/// Everything the run keeps between songs: the MusicBrainz client, the proxy, the library of a sweep.
+pub struct Session {
+    pub options: Options,
+    pub client: Option<musicbrainz::Client>,
+    pub proxy: Proxy,
+}
+
+impl Session {
+    pub fn new(options: Options) -> Session {
+        let proxy = Proxy::new(default_folder("Lyrics Requests"), default_folder("Lyrics Cache"));
+        Session { options, client: None, proxy }
+    }
+
+    /// The recording's MusicBrainz ID and works from MusicBrainz's web service (asked once per file in a sweep),
+    /// unless a local mirror or `--no-musicbrainz` says otherwise.
+    fn identify(&mut self, song: &Song, recording: &mut Recording, library: Option<&mut Library>) -> Vec<WorkLink> {
+        if self.options.no_musicbrainz || self.options.musicbrainz_dsn.is_some() {
+            return vec![];
+        }
+        if let Some(known) = library.as_ref().and_then(|l| l.identity(&song.audio)) {
+            return apply_identity(&known, recording).1;
+        }
+        let server = self.options.musicbrainz_server.clone();
+        let client = self.client.get_or_insert_with(|| musicbrainz::Client::new(server.as_deref()));
+        match musicbrainz::identify(recording, client) {
+            Ok(found) => {
+                let (method, works) = found.map_or((None, vec![]), |(m, w)| (Some(m), w));
+                if let Some(library) = library {
+                    library.remember_identity(&song.audio, method.as_deref(), recording, &works);
+                }
+                works
+            }
+            Err(error) => {
+                // MusicBrainz is optional, and asked again next time.
+                eprintln!("MusicBrainz: {error}");
+                vec![]
+            }
+        }
+    }
+
+    /// The song's identity, words and timing file, without the models: a Job to align, or why there's nothing to.
+    pub fn prepare(
+        &mut self,
+        song: &Song,
+        model: &str,
+        out: &Path,
+        mut library: Option<&mut Library>,
+    ) -> Result<Prepared, String> {
+        let mut recording = Recording {
+            title: song.title.clone().unwrap_or_default(),
+            artist: song.artist.clone(),
+            album: song.album.clone(),
+            isrc: song.isrc.clone(),
+            musicbrainz_recording_id: song.mbid.clone(),
+            spotify_track_ids: song.spotify_track_ids.iter().map(|s| s.replace("spotify:track:", "")).collect(),
+            ..Default::default()
+        };
+        identity::read_tags(&song.audio, &mut recording);
+        if recording.title.is_empty() {
+            recording.title = song.audio.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        }
+        let (fingerprint, duration) = identity::fingerprint(&song.audio);
+        recording.fingerprint = fingerprint;
+        if recording.duration.is_none() {
+            recording.duration = duration.filter(|d| *d > 0.0);
+        }
+        let mut works: Vec<WorkLink> = song.works.iter().map(|s| WorkLink::parse(s)).collect::<Result<_, _>>()?;
+        let before = recording.clone();
+        let found_works = self.identify(song, &mut recording, library.as_deref_mut());
+        if works.is_empty() {
+            works = found_works;
+        }
+        if let Some(dsn) = &self.options.musicbrainz_dsn
+            && works.is_empty()
+        {
+            match identity::musicbrainz_lookup(dsn, &mut recording) {
+                Ok(found) => works = found,
+                Err(error) => eprintln!("MusicBrainz mirror: {error}"),
+            }
+        }
+
+        let mut words = song.words.clone();
+        if words.is_none()
+            && let Some(path) = &song.lyrics
+        {
+            words = Some(lyrics::from_file(path)?);
+        }
+        if words.is_none() {
+            let folder = self.options.lyrics_folder.clone().unwrap_or_else(|| default_folder("Lyrics"));
+            words = lyrics::from_folder(
+                &folder,
+                Some(&recording.title),
+                recording.artist.as_deref(),
+                &recording.spotify_track_ids,
+            );
+        }
+        if words.is_none() {
+            words = lyrics::from_musixmatch(
+                &recording.title,
+                recording.artist.as_deref(),
+                recording.duration,
+                self.options.musixmatch_key.as_deref(),
+            );
+        }
+        if words.is_none() && !self.options.no_audiencekit {
+            match self.proxy.cached(&recording) {
+                Some(Cached::Words(found)) => words = Some(found),
+                Some(Cached::None) => {}
+                None => {
+                    if self.proxy.request(&recording) {
+                        return Ok(Prepared::Outcome(REQUESTED));
+                    }
+                }
+            }
+        }
+        let Some(words) = words.filter(|w| !w.lines.is_empty()) else { return Ok(Prepared::Outcome(NO_LYRICS)) };
+        for work in &mut works {
+            if work.lyrics.as_deref().is_none_or(str::is_empty) {
+                work.lyrics = Some(format!("{}:{}", words.source, text::lyric_version(&words.lines)));
+            }
+        }
+        if let Some(request) = redo::find(out, &recording) {
+            // The venue marked this song's timing as bad (Velvet Display's Bad Timing): time it the other way.
+            let separate = request.separate(!self.options.no_separate, SEPARATOR);
+            let target = out.join(timing::file_name(&recording, &words.lines, &model_name(separate)));
+            return Ok(Prepared::Job(Box::new(Job {
+                recording,
+                works,
+                words,
+                target,
+                audio: song.audio.clone(),
+                separate: Some(separate),
+                redo: Some(request),
+            })));
+        }
+        let target = out.join(timing::file_name(&recording, &words.lines, model));
+        if !self.options.force && !target.exists() && recording.key() != before.key() {
+            relabel(&out.join(timing::file_name(&before, &words.lines, model)), &target, &recording);
+        }
+        if target.exists() && !self.options.force {
+            if let Some(library) = library {
+                library.update(&song.audio, &[("timed", json!(file_name_of(&target)))]);
+            }
+            return Ok(Prepared::Outcome(CACHED));
+        }
+        Ok(Prepared::Job(Box::new(Job {
+            recording,
+            works,
+            words,
+            target,
+            audio: song.audio.clone(),
+            separate: None,
+            redo: None,
+        })))
+    }
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// A song timed before MusicBrainz knew it keeps its timing: the file takes the recording's new identity (its MBID,
+/// so Velvet Display can share it) and the name that goes with it, instead of the song being timed again.
+pub fn relabel(earlier: &Path, target: &Path, recording: &Recording) {
+    let Ok(content) = std::fs::read_to_string(earlier) else { return };
+    let Ok(mut document) = serde_json::from_str::<Value>(&content) else { return };
+    let known = document.get("recording").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut merged = known.clone();
+    if let Value::Object(new) = recording.to_json() {
+        merged.extend(new);
+    }
+    let mut ids: Vec<String> = known
+        .get("spotifyTrackIds")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|i| i.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    ids.extend(recording.spotify_track_ids.iter().cloned());
+    ids.sort();
+    ids.dedup();
+    if !ids.is_empty() {
+        merged.insert("spotifyTrackIds".into(), json!(ids));
+    }
+    document["recording"] = Value::Object(merged);
+    if std::fs::write(target, timing::to_json_text(&document)).is_err() {
+        return;
+    }
+    let _ = std::fs::remove_file(earlier);
+    let ttml = earlier.with_extension("ttml");
+    if ttml.exists() {
+        let _ = std::fs::rename(ttml, target.with_extension("ttml"));
+    }
+}
+
+/// Writes the timing file (and the TTML copy for the venue's own words); what to print.
+pub fn write(job: &Job, lines: &[Line], model: &str) -> Result<String, String> {
+    let model = job.separate.map(model_name).unwrap_or_else(|| model.to_string());
+    let document = timing::document(&job.recording, &job.works, &job.words.lines, lines, &model);
+    std::fs::write(&job.target, timing::to_json_text(&document))
+        .map_err(|e| format!("{}: {e}", job.target.display()))?;
+    if job.words.venue_owned {
+        let ttml = timing::ttml(&job.words.lines, lines, Some(&job.recording.title), job.recording.artist.as_deref());
+        std::fs::write(job.target.with_extension("ttml"), ttml).map_err(|e| e.to_string())?;
+    }
+    if let Some(request) = &job.redo {
+        request.done();
+    }
+    let flagged = lines.iter().filter(|l| l.flag.is_some()).count();
+    let redo = match (job.redo.is_some(), job.separate) {
+        (true, Some(true)) => "Timed again against the vocal stem: ",
+        (true, _) => "Timed again against the whole mix: ",
+        _ => "",
+    };
+    Ok(format!(
+        "{redo}Timed {} lines{}: {}",
+        lines.iter().filter(|l| !l.syllables.is_empty()).count(),
+        if flagged > 0 { format!(", {flagged} flagged to check") } else { String::new() },
+        job.target.display()
+    ))
+}
+
+/// The progress hook: (number, total, song, outcome when it's done).
+pub type Progress<'a> = &'a mut dyn FnMut(usize, usize, &str, Option<&str>);
+
+/// A night's set: every song in the folder, or the playlist's songs found there, one after another with the models
+/// loaded once. A song that fails is reported and the rest go on. 1 when any failed.
+pub fn run_batch(
+    session: &mut Session,
+    aligner: &mut dyn Aligner,
+    folder: &Path,
+    playlist: Option<&Path>,
+    missing_csv: Option<&Path>,
+    mut progress: Option<Progress>,
+) -> Result<i32, String> {
+    if !folder.is_dir() {
+        return Err(format!("No folder at {}", folder.display()));
+    }
+    let files = batch::audio_files(folder);
+    let (songs, missing) = match playlist {
+        Some(playlist) => {
+            let tracks = batch::read_playlist(playlist)?;
+            if tracks.is_empty() {
+                return Err(format!("No tracks in {}", playlist.display()));
+            }
+            batch::match_tracks(&tracks, &files)
+        }
+        None => (files.iter().map(|f| batch::song_from_file(f)).collect(), vec![]),
+    };
+    if let (Some(path), Some(_)) = (missing_csv, playlist) {
+        batch::write_missing(path, &missing)?;
+    }
+    let separate = !session.options.no_separate;
+    let model = model_name(separate);
+    let out = session.options.out();
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let mut library = Library::open(&out);
+    let mut results: HashMap<String, Vec<String>> = HashMap::new();
+    let mut requested: Vec<Song> = vec![];
+    let identifying = !(session.options.no_musicbrainz || session.options.musicbrainz_dsn.is_some());
+
+    let mut one = |session: &mut Session,
+                   library: &mut Library,
+                   number: usize,
+                   song: &Song,
+                   total: usize,
+                   progress: &mut Option<Progress>|
+     -> String {
+        let name = batch::song_label(song);
+        if let Some(p) = progress.as_mut() {
+            p(number, total, &name, None);
+        }
+        let outcome: String = (|| -> Result<String, String> {
+            let skipped = if session.options.force { None } else { library.skip(&song.audio, &out, identifying) };
+            if let Some(skipped) = skipped {
+                return Ok(skipped.to_string());
+            }
+            match session.prepare(song, &model, &out, Some(library))? {
+                Prepared::Outcome(outcome) => {
+                    if outcome == NO_LYRICS {
+                        library.update(&song.audio, &[("no_lyrics", json!(unix_now() as i64))]);
+                    }
+                    Ok(outcome.to_string())
+                }
+                Prepared::Job(_) if session.options.dry_run => Ok("to time".into()),
+                Prepared::Job(job) => {
+                    eprintln!("[{number}/{total}] {name}");
+                    let lines = aligner.lines(&job, job.separate.unwrap_or(separate))?;
+                    println!("{}", write(&job, &lines, &model)?);
+                    library.update(&song.audio, &[("timed", json!(file_name_of(&job.target)))]);
+                    Ok(TIMED.into())
+                }
+            }
+        })()
+        .unwrap_or_else(|error| {
+            // One bad file mustn't stop the night's set.
+            eprintln!("[{number}/{total}] {name}: {error}");
+            FAILED.into()
+        });
+        if let Err(error) = library.save() {
+            eprintln!("Couldn't save what the sweep knows: {error}");
+        }
+        if let Some(p) = progress.as_mut() {
+            p(number, total, &name, Some(&outcome));
+        }
+        outcome
+    };
+
+    for (i, song) in songs.iter().enumerate() {
+        let outcome = one(session, &mut library, i + 1, song, songs.len(), &mut progress);
+        if outcome == REQUESTED {
+            requested.push(song.clone());
+        } else {
+            results.entry(outcome).or_default().push(batch::song_label(song));
+        }
+    }
+    if !requested.is_empty() && !session.options.dry_run {
+        // Velvet Display answers the requests while it runs; then the songs whose words came are timed.
+        eprintln!("Waiting for AudienceKit's words for {} songs, through Velvet Display…", requested.len());
+        session.proxy.wait(Duration::from_secs(60 + 3 * requested.len() as u64));
+        for (i, song) in requested.iter().enumerate() {
+            let outcome = one(session, &mut library, i + 1, song, requested.len(), &mut progress);
+            results.entry(outcome).or_default().push(batch::song_label(song));
+        }
+    } else {
+        for song in &requested {
+            results.entry(REQUESTED.into()).or_default().push(batch::song_label(song));
+        }
+    }
+    for track in &missing {
+        results.entry(NO_AUDIO.into()).or_default().push(batch::track_label(track));
+    }
+    println!("{}", batch::summary(&results, session.options.dry_run));
+    Ok(if results.get(FAILED).is_some_and(|f| !f.is_empty()) { 1 } else { 0 })
+}
