@@ -1,5 +1,5 @@
-"""Words through AudienceKit, so the Mac needs no Musixmatch key of its own. velvet-align doesn't sign in anywhere; Velvet Display does. So a song with no words here
-leaves a request in Velvet Display's ``Lyrics Requests`` folder, Velvet Display fetches its words from AudienceKit
+"""Words through AudienceKit, so the Mac needs no Musixmatch key of its own. velvet-align doesn't sign in anywhere;
+Velvet Display does. So a song with no words here leaves a request in Velvet Display's ``Lyrics Requests`` folder, Velvet Display fetches its words from AudienceKit
 (``Venue.music.lyrics``, which keeps them) and writes them into ``Lyrics Cache``, and the next look (the end of this
 run, or the next run) finds them there:
 

@@ -1,6 +1,16 @@
 # velvet-align
 
-Times a song's lyrics syllable by syllable for Velvet Display's sing-along captions. It runs on the venue's own Mac, using an audio file of the song that the venue owns. Nothing runs on Arbiter or on a server.
+Times a song's lyrics syllable by syllable for [Velvet Display](https://audiencekit.com)'s sing-along captions. It runs on the venue's own Mac, using an audio file of the song that the venue owns. Nothing runs on a server, and no audio leaves the Mac.
+
+velvet-align is open source under the [MIT license](LICENSE). It is made by Love Wins Media, Inc. for AudienceKit, and its output format (`velvet-syllables/1`, below) is plain JSON that other players can read too.
+
+## Your audio, your lyrics license
+
+velvet-align is a timing tool, not a source of music or lyrics, and it does not license either one.
+
+- **Audio.** Run it only on recordings you own or are licensed to use. It reads a local file; it never streams, downloads or records music, and it doesn't time a streaming service's playback.
+- **Lyrics.** Showing a song's words on a screen in public needs a lyrics (and often a karaoke or sync) license from the publisher or a licensed provider, whatever tool did the timing. velvet-align uses words you give it, words from your own Musixmatch key under your Musixmatch terms, or words AudienceKit provides under its licenses. It never scrapes lyrics, and its timing files keep no words.
+- **Your responsibility.** Whether a venue may play a recording and show its words in public is between the venue, its performing-rights and lyric licenses, and the rights holders. This repository holds no lyrics or audio, and its tests use made-up lines.
 
 1. **Vocal stem.** Demucs (`htdemucs`) separates the vocals so the backing track doesn't disturb the alignment.
 2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-960h-lv60-self`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`velvet_align/ctc.py`). With line timing (an LRC file), each line is aligned inside its own window and checked against it.
@@ -13,10 +23,12 @@ PyTorch runs the models on Apple Silicon's GPU (Metal, `mps`).
 
 ```sh
 brew install chromaprint            # fpcalc, for the recording's fingerprint
-pipx install --python 3.12 "velvet-align[all] @ git+https://github.com/lwm-luminx/staff-kit#subdirectory=tools/velvet-align"
+pipx install --python 3.12 "velvet-align[all] @ git+https://github.com/lwm-luminx/velvet-align"
 ```
 
 The tool needs Python 3.10 to 3.14, because Demucs's dependencies don't build on 3.15 yet. The first run downloads the models (about 1.5 GB).
+
+The extras are optional: `align` (the models), `tags` (mutagen), `cmudict`, `musicbrainz` (a local mirror over PostgreSQL), and `all`.
 
 ## Run
 
@@ -81,6 +93,29 @@ Then **Time These Songs** (setup, Music folder) or **Display › Time a Folder o
 The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.
 
 The file keeps times and line digests, never the words. Velvet Display joins the words back in at show time. When the words are the venue's own (from its LRC or TTML files), a TTML copy is also written beside the JSON for other players to use.
+
+## Third-party licenses
+
+velvet-align's own code is MIT. It bundles no models, audio or lyrics; it installs these from PyPI and downloads the models on first run:
+
+| Component | Used for | License |
+| --- | --- | --- |
+| numpy | everything | BSD-3-Clause |
+| PyTorch, torchaudio, torchcodec | running the models | BSD-style |
+| Hugging Face transformers | loading wav2vec2 | Apache-2.0 |
+| Demucs and its `htdemucs` weights | the vocal stem | MIT |
+| `facebook/wav2vec2-large-960h-lv60-self` weights | letter probabilities | Apache-2.0 |
+| soundfile | reading audio | BSD-3-Clause |
+| Chromaprint `fpcalc` (Homebrew, run as a separate program) | the recording's fingerprint | LGPL-2.1 |
+| mutagen (`tags` extra) | reading the file's tags | GPL-2.0-or-later |
+| cmudict (`cmudict` extra) | syllable counts | GPL-3.0-or-later (package); BSD-2-Clause (dictionary) |
+| psycopg (`musicbrainz` extra) | a local MusicBrainz mirror | LGPL-3.0 |
+
+The `tags` and `cmudict` extras are GPL. They are optional and installed only when you ask for them; velvet-align works without them (names come from file names, and syllables from spelling rules). If you redistribute velvet-align together with them, follow their licenses for that bundle. The AcoustID web service is free only for non-commercial use, so velvet-align never calls it. MusicBrainz data is CC0 (core data).
+
+## Contributing
+
+Issues and pull requests are welcome. Please keep lyrics and audio out of issues, tests and fixtures: use made-up lines, as the tests do.
 
 ## Test
 

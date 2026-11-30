@@ -13,7 +13,7 @@ from velvet_align import align, ctc, identity, lyrics, text, timing
 from velvet_align.timing import CharTime, Recording, WorkLink
 
 
-# The same vectors as StaffKit's LyricTimingSyncTests and the API's LyricTiming spec.
+# The same digest rule as StaffKit's LyricTimingDigest and the API's LyricTiming.line_hash.
 @pytest.mark.parametrize("line,expected", [
     ("Don't wait for me, Josephine!", "6697a48061005014"),
     ("  Something is shining inside me ", "c2537f7011bdcb4a"),
@@ -24,7 +24,7 @@ def test_digests_match_staffkit_and_the_api(line, expected):
     assert text.digest(line) == expected
 
 
-# The same cases as StaffKit's SyllableCaptionsTests.
+# The same spelling rules as StaffKit's Syllabifier.
 def test_syllables_join_back_and_match_staffkit():
     for line in ["Defying gravity!", "(Oh) I walked a mile in rain gone by", "Don't stop us now", "♪", "",
                  "  Little table, purple and blues  ", "Supercalifragilisticexpialidocious"]:
