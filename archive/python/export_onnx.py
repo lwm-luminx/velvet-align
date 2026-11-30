@@ -40,6 +40,9 @@ def sha256(path: Path) -> str:
 
 def export(module: torch.nn.Module, inputs: tuple, path: Path, input_names: list[str], output_names: list[str],
            dynamic_axes: dict | None = None) -> None:
+    # The transformers' fused attention (the fast path in eval mode) has no ONNX form; the plain one does the same.
+    if hasattr(torch.backends, "mha"):
+        torch.backends.mha.set_fastpath_enabled(False)
     kwargs = dict(input_names=input_names, output_names=output_names, opset_version=OPSET, do_constant_folding=True,
                   dynamic_axes=dynamic_axes or {})
     try:
@@ -48,11 +51,16 @@ def export(module: torch.nn.Module, inputs: tuple, path: Path, input_names: list
         torch.onnx.export(module, inputs, str(path), **kwargs)
 
 
-def wav2vec2(out: Path) -> dict:
-    from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
+def wav2vec2(out: Path, model=None, vocabulary: dict | None = None, normalize: bool = True) -> dict:
+    """The export; a given model and vocabulary instead of the pretrained ones (the tests use an untrained one)."""
+    if model is None:
+        from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
 
-    processor = Wav2Vec2Processor.from_pretrained(ACOUSTIC_MODEL)
-    model = Wav2Vec2ForCTC.from_pretrained(ACOUSTIC_MODEL).eval()
+        processor = Wav2Vec2Processor.from_pretrained(ACOUSTIC_MODEL)
+        model = Wav2Vec2ForCTC.from_pretrained(ACOUSTIC_MODEL)
+        vocabulary = processor.tokenizer.get_vocab()
+        normalize = bool(processor.feature_extractor.do_normalize)
+    model = model.eval()
 
     class Logits(torch.nn.Module):
         def __init__(self):
@@ -67,8 +75,8 @@ def wav2vec2(out: Path) -> dict:
     with torch.no_grad():
         export(Logits().eval(), (example,), path, ["input_values"], ["logits"],
                {"input_values": {1: "samples"}, "logits": {1: "frames"}})
-    meta = {"model": ACOUSTIC_MODEL, "vocabulary": processor.tokenizer.get_vocab(), "sample_rate": SAMPLE_RATE,
-            "frame_seconds": 0.02, "normalize": bool(processor.feature_extractor.do_normalize)}
+    meta = {"model": ACOUSTIC_MODEL, "vocabulary": vocabulary, "sample_rate": SAMPLE_RATE, "frame_seconds": 0.02,
+            "normalize": normalize}
 
     import onnxruntime
 
@@ -84,13 +92,16 @@ def wav2vec2(out: Path) -> dict:
     return meta
 
 
-def htdemucs(out: Path) -> dict:
-    from demucs.pretrained import get_model
+def htdemucs(out: Path, model=None) -> dict:
+    """The export; a given HTDemucs instead of the pretrained one (the tests use an untrained one)."""
+    if model is None:
+        from demucs.pretrained import get_model
 
-    bag = get_model(SEPARATOR)
-    models = getattr(bag, "models", [bag])
-    assert len(models) == 1, "the Rust tool runs one model, as htdemucs is"
-    model = models[0].eval()
+        bag = get_model(SEPARATOR)
+        models = getattr(bag, "models", [bag])
+        assert len(models) == 1, "the Rust tool runs one model, as htdemucs is"
+        model = models[0]
+    model = model.eval()
     assert model.cac and model.use_train_segment, "the Rust tool does htdemucs's complex-as-channels spectrogram"
     length = int(model.segment * model.samplerate)
 
