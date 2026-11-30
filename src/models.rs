@@ -1,5 +1,5 @@
 //! The models, on this Mac, through ONNX Runtime (the same `libonnxruntime.dylib` Arbiter bundles, loaded at run
-//! time, with Core ML where it helps): Demucs (`htdemucs`) for the vocal stem and a wav2vec2 character model
+//! time, on the CPU unless `device` is "coreml"): Demucs (`htdemucs`) for the vocal stem and a wav2vec2 character model
 //! (`facebook/wav2vec2-large-960h-lv60-self`) for per-frame letter probabilities. No Python.
 //!
 //! The models folder holds what `archive/python/export_onnx.py` writes once from the original PyTorch models (or a
@@ -86,18 +86,20 @@ fn runtime() -> Result<ort::environment::Environment, String> {
         .clone()
 }
 
-fn session(path: &Path, device: &str) -> Result<Session, String> {
+/// Core ML only when asked for (`device` "coreml") and only for wav2vec2: on an M3 it gave Demucs a silent vocal stem,
+/// moved wav2vec2's first lines by seconds and ran slower than the CPU. "auto" and "cpu" both run on the CPU.
+fn session(path: &Path, device: &str, core_ml_ok: bool) -> Result<Session, String> {
     let environment = runtime()?;
     if !path.is_file() {
         return Err(format!("No model at {}: see the README's Models section", path.display()));
     }
     let mut builder = Session::builder(&environment).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    if device != "cpu" {
+    if core_ml_ok && device == "coreml" {
         use ort::ep::CoreML;
         builder = builder.with_execution_providers([CoreML::default().build()]).map_err(|e| e.to_string())?;
     }
-    let _ = device;
+    let _ = (device, core_ml_ok);
     builder.commit_from_file(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -141,7 +143,7 @@ impl Characters {
         let blank = vocabulary.get("<pad>").copied().unwrap_or(0);
         let frame_seconds = meta.get("frame_seconds").and_then(Value::as_f64).unwrap_or(0.02);
         let normalize = meta.get("normalize").and_then(Value::as_bool).unwrap_or(true);
-        let session = session(&folder.join("wav2vec2.onnx"), device)?;
+        let session = session(&folder.join("wav2vec2.onnx"), device, true)?;
         Ok(Characters { session, vocabulary, blank, frame_seconds, normalize })
     }
 
@@ -330,7 +332,7 @@ impl Demucs {
         let meta = read_json(&folder.join("htdemucs.json"))?;
         let number = |k: &str| meta.get(k).and_then(Value::as_u64).ok_or(format!("htdemucs.json has no {k}"));
         Ok(Demucs {
-            session: session(&folder.join("htdemucs.onnx"), device)?,
+            session: session(&folder.join("htdemucs.onnx"), device, false)?,
             sample_rate: number("sample_rate")? as u32,
             segment_length: number("segment_length")? as usize,
             sources: meta

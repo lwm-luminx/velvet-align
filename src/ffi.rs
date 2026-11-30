@@ -4,7 +4,7 @@
 //! `include/velvet_align.h`.
 //!
 //! The settings any request takes (all optional): `out` (the Timing folder), `models` (the models folder),
-//! `device` ("auto" or "cpu"), `separate` (default true), `force`, `lyricsFolder`, `musixmatchKey`,
+//! `device` ("auto", "cpu" or "coreml"; auto runs on the CPU), `separate` (default true), `force`, `lyricsFolder`, `musixmatchKey`,
 //! `noAudiencekit`, `noMusicbrainz`, `musicbrainzServer`, `cmudict` (a CMUdict file).
 
 use std::ffi::{CStr, CString, c_char, c_void};

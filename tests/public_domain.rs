@@ -106,6 +106,13 @@ fn wikisource_markup_comes_off() {
 }
 
 #[test]
+fn lilypond_lyrics_join_their_syllables() {
+    let page = "<score>\\relative c' { c4 d e }\n\\addlyrics {\n  \\set stanza = \"1.\"\n  Some -- thing is sit -- ting __ here,\n\
+                on the _ shelf_\n  % a comment\n  { Last~one }\n}\n</score>";
+    assert_eq!(public_domain::lyric_lines(page), ["Something is sitting here,", "on the shelf", "Last one"]);
+}
+
+#[test]
 fn syllables_join_back_into_every_line() {
     for (_, lines) in fetched() {
         for line in lines {

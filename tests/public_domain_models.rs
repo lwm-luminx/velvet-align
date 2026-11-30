@@ -11,7 +11,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-// Old cylinders are noisy and the singers sometimes change the words, so these are floors, not targets.
+// Old cylinders are noisy and the singers sometimes change the words, so these are floors, not targets. A song can
+// set its own floor (min_clean_share in songs.json) when its recording is too faint for the model.
 const MIN_TIMED_SHARE: f64 = 0.8;
 const REFERENCE_TOLERANCE: f64 = 0.5;
 
@@ -58,7 +59,9 @@ fn public_domain_recordings_are_timed() {
             eprintln!("{id} ({}): line starts {starts:?}", if separate { "vocal stem" } else { "whole mix" });
             assert!(starts.windows(2).all(|w| w[0] <= w[1]));
             let clean = sung.iter().filter(|l| l.get("flag").is_none()).count();
-            assert!(clean as f64 >= MIN_TIMED_SHARE * sung.len() as f64, "{id}: {clean} of {} lines clean", sung.len());
+            let floor = song["min_clean_share"].as_f64().unwrap_or(MIN_TIMED_SHARE);
+            eprintln!("{id}: {clean} of {} lines clean (floor {floor})", sung.len());
+            assert!(clean as f64 >= floor * sung.len() as f64, "{id}: {clean} of {} lines clean", sung.len());
             for line in &sung {
                 let syllables = line["syllables"].as_array().unwrap();
                 assert!(syllables.windows(2).all(|w| w[0]["start"].as_f64() <= w[1]["start"].as_f64()));

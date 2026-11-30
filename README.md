@@ -17,7 +17,7 @@ velvet-align is a timing tool, not a source of music or lyrics, and it does not 
 3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. Given CMUdict's dictionary file (`--cmudict`, or `VELVET_ALIGN_CMUDICT`), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
 4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
 
-velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), with Core ML on a Mac, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in `archive/python` (it exports the models, below).
+velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in `archive/python` (it exports the models, below).
 
 ## Install
 
@@ -41,7 +41,7 @@ Demucs's spectrogram and its inverse are done in Rust, as Demucs does them, beca
 
 ### ONNX Runtime
 
-velvet-align loads ONNX Runtime's library when it first needs the models, so the program and the library build without it. It looks in `ORT_DYLIB_PATH`, then beside the program and in an app's `Frameworks` folder (Arbiter ships `libonnxruntime.dylib` there), then Homebrew's `/opt/homebrew/lib` and `/usr/local/lib`. `--device cpu` turns Core ML off.
+velvet-align loads ONNX Runtime's library when it first needs the models, so the program and the library build without it. It looks in `ORT_DYLIB_PATH`, then beside the program and in an app's `Frameworks` folder (Arbiter ships `libonnxruntime.dylib` there), then Homebrew's `/opt/homebrew/lib` and `/usr/local/lib`. The models run on the CPU by default. `--device coreml` tries Core ML for wav2vec2 on a Mac, but on an M3 it was slower than the CPU and moved the first lines of a song by seconds, and it gave Demucs a silent vocal stem, so Demucs always runs on the CPU.
 
 ### Build options
 
