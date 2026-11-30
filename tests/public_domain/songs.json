@@ -1,5 +1,5 @@
 {
- "about": "Public domain songs for velvet-align's tests. Nothing here is copied into the repository: examples/fetch_public_domain.rs (cargo run --example fetch_public_domain) downloads each text and recording from its source into .cache/ (git-ignored) and checks it against the pinned sha256. Lyrics come from Wikisource's raw wikitext (<poem> blocks); recordings from Wikimedia Commons. US public domain: published before 1931 (works) and before 1926 (sound recordings).",
+ "about": "Public domain songs for velvet-align's tests. Nothing here is copied into the repository: examples/fetch_public_domain.rs (cargo run --example fetch_public_domain) downloads each text and recording from its source into .cache/ (git-ignored) and checks it against the pinned sha256. Lyrics come from Wikisource's raw wikitext: <poem> blocks, or the \\lyricmode of a LilyPond <score> when the words are only in the sheet music (\"format\": \"lilypond\"); recordings from Wikimedia Commons. US public domain: published before 1931 (works) and before 1926 (sound recordings).",
  "songs": [
   {
    "id": "daisy-bell",
@@ -7,8 +7,9 @@
    "words_and_music": "Harry Dacre",
    "published": 1892,
    "lyrics": {
-    "source": "https://en.wikisource.org/wiki/Daisy_Bell",
-    "raw": "https://en.wikisource.org/w/index.php?title=Daisy_Bell&action=raw",
+    "source": "https://en.wikisource.org/wiki/Page:Daisy_Bell_(IA_daisybell00harr).pdf/3",
+    "raw": "https://en.wikisource.org/w/index.php?title=Page:Daisy_Bell_(IA_daisybell00harr).pdf/3&action=raw",
+    "format": "lilypond",
     "license": "Public domain (published 1892)",
     "sha256": null
    },
@@ -20,6 +21,8 @@
     "license": "Public domain (US sound recording published 1894)",
     "sha256": null
    },
+   "min_clean_share": 0.0,
+   "min_clean_share_note": "The 1894 cylinder barely registers with wav2vec2 (Python too, on an M3 2026-11-30: every line flagged), so this song checks order and the files, not confidence.",
    "reference": null
   },
   {
@@ -28,8 +31,8 @@
    "words_and_music": "Jane Taylor (words)",
    "published": 1806,
    "lyrics": {
-    "source": "https://en.wikisource.org/wiki/The_Star_(Taylor)",
-    "raw": "https://en.wikisource.org/w/index.php?title=The_Star_(Taylor)&action=raw",
+    "source": "https://en.wikisource.org/wiki/Rhymes_for_the_Nursery/The_Star",
+    "raw": "https://en.wikisource.org/w/index.php?title=Rhymes_for_the_Nursery/The_Star&action=raw",
     "license": "Public domain (published 1806)",
     "sha256": null
    },

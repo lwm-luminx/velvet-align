@@ -70,6 +70,64 @@ pub fn sung_lines(wikitext: &str) -> Vec<String> {
     lines
 }
 
+static LYRICMODE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\(?:lyricmode|addlyrics|lyricsto\s+\S+)\s*\{").unwrap());
+
+/// The sung lines of a LilyPond score (a Wikisource page whose words are only in a <score>): each source line of its
+/// `\lyricmode` (or `\addlyrics`, `\lyricsto`) blocks, with the syllables joined back into words ("Ex -- am -- ple"
+/// becomes "Example") and extenders, skips and commands dropped.
+pub fn lyric_lines(wikitext: &str) -> Vec<String> {
+    let mut lines = vec![];
+    for found in LYRICMODE.find_iter(wikitext) {
+        let rest = &wikitext[found.end()..];
+        let mut depth = 1;
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| {
+                depth += match c {
+                    '{' => 1,
+                    '}' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        for raw in rest[..end].lines() {
+            // A comment runs to the end of its line; a line that starts with a command (\set, \override) sets
+            // something rather than being sung.
+            let raw = raw.split('%').next().unwrap_or_default();
+            if raw.trim_start().starts_with('\\') {
+                continue;
+            }
+            let mut line = String::new();
+            let mut joined = false;
+            for token in raw.split_whitespace() {
+                match token {
+                    "--" => joined = true,
+                    "__" | "_" | "{" | "}" | "|" => {}
+                    t if t.starts_with('\\') || t.starts_with('%') => {}
+                    t => {
+                        let word = t.trim_matches('"').replace('~', " ");
+                        let word = word.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '_');
+                        if word.is_empty() {
+                            continue;
+                        }
+                        if !line.is_empty() && !joined {
+                            line.push(' ');
+                        }
+                        line.push_str(word);
+                        joined = false;
+                    }
+                }
+            }
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        }
+    }
+    lines
+}
+
 fn download(url: &str) -> Result<Vec<u8>, String> {
     let mut reply = ureq::get(url).header("User-Agent", USER_AGENT).call().map_err(|e| format!("{url}: {e}"))?;
     reply.body_mut().with_config().limit(200 << 20).read_to_vec().map_err(|e| e.to_string())
@@ -103,9 +161,12 @@ pub fn fetch(pin: bool, only: &[String]) -> Result<(), String> {
         if pin || !lyrics_path(song).exists() {
             let raw = download(song["lyrics"]["raw"].as_str().unwrap())?;
             check(&format!("{id} lyrics"), &raw, &mut song["lyrics"], pin)?;
-            let lines = sung_lines(&String::from_utf8_lossy(&raw));
+            let text = String::from_utf8_lossy(&raw);
+            let lilypond = song["lyrics"]["format"] == "lilypond";
+            let lines = if lilypond { lyric_lines(&text) } else { sung_lines(&text) };
             if lines.is_empty() {
-                return Err(format!("{id}: no <poem> lines at {}", song["lyrics"]["source"]));
+                let kind = if lilypond { "\\lyricmode" } else { "<poem>" };
+                return Err(format!("{id}: no {kind} lines at {}", song["lyrics"]["source"]));
             }
             std::fs::write(lyrics_path(song), lines.join("\n") + "\n").map_err(|e| e.to_string())?;
         }

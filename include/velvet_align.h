@@ -25,7 +25,7 @@ char *velvet_align_time_song(const char *request_json);
  * "missing"?: csv path, "dryRun"?: bool, plus the settings below}. Answer: {"code": 0 | 1 (some failed) | 2,
  * "error"?}.
  *
- * Settings: "out" (the Timing folder), "models" (the models folder), "device" ("auto" | "cpu"), "separate" (default
+ * Settings: "out" (the Timing folder), "models" (the models folder), "device" ("auto" | "cpu" | "coreml"; auto runs on the CPU), "separate" (default
  * true), "force", "lyricsFolder", "musixmatchKey", "noAudiencekit", "noMusicbrainz", "musicbrainzServer",
  * "cmudict" (a CMUdict file). */
 char *velvet_align_time_folder(const char *request_json, velvet_align_progress progress, void *context);

@@ -99,7 +99,7 @@ struct Args {
     /// CMUdict's dictionary file, for syllable counts (default VELVET_ALIGN_CMUDICT); without it, a rule of thumb
     #[arg(long)]
     cmudict: Option<PathBuf>,
-    /// auto or cpu (auto uses Core ML on a Mac)
+    /// auto, cpu or coreml. auto runs on the CPU; coreml tries Core ML for wav2vec2 on a Mac (Demucs stays on the CPU)
     #[arg(long, default_value = "auto")]
     device: String,
     /// align against the whole mix, without Demucs
