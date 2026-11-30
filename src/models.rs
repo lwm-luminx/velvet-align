@@ -1,0 +1,537 @@
+//! The models, on this Mac, through ONNX Runtime (the same `libonnxruntime.dylib` Arbiter bundles, loaded at run
+//! time, with Core ML where it helps): Demucs (`htdemucs`) for the vocal stem and a wav2vec2 character model
+//! (`facebook/wav2vec2-large-960h-lv60-self`) for per-frame letter probabilities. No Python.
+//!
+//! The models folder holds what `archive/python/export_onnx.py` writes once from the original PyTorch models (or a
+//! release of this repository ships):
+//!
+//! - `wav2vec2.onnx` (`input_values` [1, samples] -> `logits` [1, frames, vocabulary]) and `wav2vec2.json`
+//!   (`{"vocabulary": {"<pad>": 0, "|": 4, "E": 5, ...}, "sample_rate": 16000, "frame_seconds": 0.02,
+//!   "normalize": true}`).
+//! - `htdemucs.onnx`: the network between Demucs's spectrogram and its inverse (`mix` [1, 2, L], `mag` [1, 4, F, T]
+//!   -> `spec` [1, S, 4, F, T], `wave` [1, S, 2, L]) and `htdemucs.json` (`{"sample_rate": 44100,
+//!   "segment_length": L, "sources": [...], "nfft": 4096, "hop": 1024}`). The STFT and its inverse are done here,
+//!   as Demucs does them, because ONNX has no inverse STFT.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ort::session::Session;
+use ort::value::Tensor;
+use rustfft::num_complex::Complex32;
+use rustfft::{Fft, FftPlanner};
+use serde_json::Value;
+
+use crate::align::{self, Tokens};
+use crate::audio::{self, Audio};
+use crate::ctc::LogProbs;
+use crate::run::{self, Aligner, Job};
+use crate::timing::Line;
+
+pub const SAMPLE_RATE: u32 = 16000;
+pub const CHUNK_SECONDS: usize = 30;
+
+/// Where the models are: `--models`, else `VELVET_ALIGN_MODELS_DIR`, else Application Support.
+pub fn models_folder(given: Option<&Path>) -> PathBuf {
+    if let Some(p) = given {
+        return p.to_path_buf();
+    }
+    if let Some(p) = std::env::var_os("VELVET_ALIGN_MODELS_DIR") {
+        return p.into();
+    }
+    dirs::data_dir().unwrap_or_default().join("velvet-align").join("models")
+}
+
+/// Where ONNX Runtime's library is: `ORT_DYLIB_PATH`, beside this program (an app's Frameworks), Homebrew's.
+pub fn onnxruntime_candidates() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    if let Some(p) = std::env::var_os("ORT_DYLIB_PATH") {
+        out.push(p.into());
+    }
+    let names: &[&str] = if cfg!(target_os = "macos") {
+        &["libonnxruntime.dylib"]
+    } else if cfg!(windows) {
+        &["onnxruntime.dll"]
+    } else {
+        &["libonnxruntime.so", "libonnxruntime.so.1"]
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for name in names {
+            out.push(dir.join(name));
+            out.push(dir.join("../Frameworks").join(name));
+            out.push(dir.join("../lib").join(name));
+        }
+    }
+    for dir in ["/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"] {
+        for name in names {
+            out.push(Path::new(dir).join(name));
+        }
+    }
+    out
+}
+
+static RUNTIME: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
+
+fn runtime() -> Result<ort::environment::Environment, String> {
+    RUNTIME
+        .get_or_init(|| {
+            let path = onnxruntime_candidates().into_iter().find(|p| p.is_file()).ok_or_else(|| {
+                "No ONNX Runtime library: brew install onnxruntime, or set ORT_DYLIB_PATH".to_string()
+            })?;
+            let builder = ort::init_from(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            builder.with_name("velvet-align").build().map_err(|e| e.to_string())
+        })
+        .clone()
+}
+
+fn session(path: &Path, device: &str) -> Result<Session, String> {
+    let environment = runtime()?;
+    if !path.is_file() {
+        return Err(format!("No model at {}: see the README's Models section", path.display()));
+    }
+    let mut builder = Session::builder(&environment).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if device != "cpu" {
+        use ort::ep::CoreML;
+        builder = builder.with_execution_providers([CoreML::default().build()]).map_err(|e| e.to_string())?;
+    }
+    let _ = device;
+    builder.commit_from_file(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// MARK: wav2vec2
+
+/// Per-frame log probabilities of the model's letters (upper case A-Z, apostrophe, "|" between words).
+pub struct Characters {
+    session: Session,
+    pub vocabulary: std::collections::HashMap<String, usize>,
+    pub blank: usize,
+    pub frame_seconds: f64,
+    /// Each chunk to zero mean and unit variance first, as the model's feature extractor does.
+    pub normalize: bool,
+}
+
+impl Tokens for Characters {
+    fn token(&self, c: char) -> Option<usize> {
+        if c == ' ' {
+            return self.vocabulary.get("|").copied();
+        }
+        let upper: String = c.to_uppercase().collect();
+        self.vocabulary.get(&upper).copied()
+    }
+}
+
+impl Characters {
+    pub fn load(folder: &Path, device: &str) -> Result<Characters, String> {
+        let meta = read_json(&folder.join("wav2vec2.json"))?;
+        let vocabulary: std::collections::HashMap<String, usize> = meta
+            .get("vocabulary")
+            .and_then(Value::as_object)
+            .ok_or("wav2vec2.json has no vocabulary")?
+            .iter()
+            .filter_map(|(k, v)| v.as_u64().map(|v| (k.clone(), v as usize)))
+            .collect();
+        let blank = vocabulary.get("<pad>").copied().unwrap_or(0);
+        let frame_seconds = meta.get("frame_seconds").and_then(Value::as_f64).unwrap_or(0.02);
+        let normalize = meta.get("normalize").and_then(Value::as_bool).unwrap_or(true);
+        let session = session(&folder.join("wav2vec2.onnx"), device)?;
+        Ok(Characters { session, vocabulary, blank, frame_seconds, normalize })
+    }
+
+    /// Frames x vocabulary, in 30-second chunks, each normalized as Wav2Vec2FeatureExtractor does.
+    pub fn log_probs(&mut self, samples: &[f32]) -> Result<LogProbs, String> {
+        let step = CHUNK_SECONDS * SAMPLE_RATE as usize;
+        let mut out = LogProbs::new(0, self.vocabulary.len().max(1), vec![]);
+        let mut start = 0;
+        let mut first = true;
+        while start < samples.len().max(1) {
+            let piece = &samples[start..(start + step).min(samples.len())];
+            start += step;
+            if piece.len() < SAMPLE_RATE as usize / 10 {
+                continue;
+            }
+            let mean = piece.iter().map(|&x| x as f64).sum::<f64>() / piece.len() as f64;
+            let var = piece.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / piece.len() as f64;
+            let (mean, scale) = if self.normalize { (mean, 1.0 / (var + 1e-7).sqrt()) } else { (0.0, 1.0) };
+            let input: Vec<f32> = piece.iter().map(|&x| ((x as f64 - mean) * scale) as f32).collect();
+            let tensor = Tensor::from_array(([1usize, input.len()], input)).map_err(|e| e.to_string())?;
+            let outputs = self.session.run(ort::inputs!["input_values" => tensor]).map_err(|e| e.to_string())?;
+            let (shape, logits) = outputs["logits"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+            let (frames, vocabulary) = (shape[1] as usize, shape[2] as usize);
+            if first {
+                out = LogProbs::new(0, vocabulary, vec![]);
+                first = false;
+            }
+            let mut values = Vec::with_capacity(frames * vocabulary);
+            for row in logits.chunks(vocabulary) {
+                let max = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                let sum: f32 = row.iter().map(|x| (x - max).exp()).sum();
+                let log_sum = max + sum.ln();
+                values.extend(row.iter().map(|x| x - log_sum));
+            }
+            out.extend(&LogProbs::new(frames, vocabulary, values));
+        }
+        Ok(out)
+    }
+}
+
+// MARK: Demucs
+
+/// Demucs's STFT (`demucs.spec.spectro` inside `HTDemucs._spec`) and its inverse (`_ispec`).
+pub struct Spectrogram {
+    nfft: usize,
+    hop: usize,
+    window: Vec<f32>,
+    forward: Arc<dyn Fft<f32>>,
+    inverse: Arc<dyn Fft<f32>>,
+}
+
+/// Reflect padding (numpy/torch "reflect"), for a signal longer than the pads.
+fn reflect_pad(x: &[f32], left: usize, right: usize) -> Vec<f32> {
+    let n = x.len() as isize;
+    let at = |mut i: isize| -> f32 {
+        if n == 1 {
+            return x[0];
+        }
+        let period = 2 * (n - 1);
+        i = i.rem_euclid(period);
+        if i >= n {
+            i = period - i;
+        }
+        x[i as usize]
+    };
+    (-(left as isize)..n + right as isize).map(at).collect()
+}
+
+/// Demucs's `pad1d`: reflect padding that zero-pads first when the signal is shorter than the pad.
+fn pad1d_reflect(x: &[f32], left: usize, right: usize) -> Vec<f32> {
+    let length = x.len();
+    let max_pad = left.max(right);
+    if length <= max_pad {
+        let extra = max_pad - length + 1;
+        let extra_right = extra.min(right);
+        let extra_left = extra - extra_right;
+        let mut padded = vec![0f32; extra_left];
+        padded.extend_from_slice(x);
+        padded.extend(std::iter::repeat_n(0f32, extra_right));
+        return reflect_pad(&padded, left - extra_left, right - extra_right);
+    }
+    reflect_pad(x, left, right)
+}
+
+impl Spectrogram {
+    pub fn new(nfft: usize, hop: usize) -> Spectrogram {
+        let mut planner = FftPlanner::new();
+        // torch.hann_window(n): periodic.
+        let window = (0..nfft)
+            .map(|n| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / nfft as f64).cos()) as f32)
+            .collect();
+        Spectrogram {
+            nfft,
+            hop,
+            window,
+            forward: planner.plan_fft_forward(nfft),
+            inverse: planner.plan_fft_inverse(nfft),
+        }
+    }
+
+    /// One channel's `_spec`: [frequencies = nfft/2][frames = ceil(len/hop)], torch.stft normalized.
+    pub fn spec(&self, x: &[f32]) -> Vec<Vec<Complex32>> {
+        let (hl, nfft) = (self.hop, self.nfft);
+        let le = x.len().div_ceil(hl);
+        let pad = hl / 2 * 3;
+        let x = pad1d_reflect(x, pad, pad + le * hl - x.len());
+        // torch.stft(center=True, pad_mode="reflect").
+        let x = reflect_pad(&x, nfft / 2, nfft / 2);
+        let frames = 1 + (x.len() - nfft) / hl;
+        assert_eq!(frames, le + 4);
+        let norm = 1.0 / (nfft as f32).sqrt();
+        let bins = nfft / 2;
+        let mut out = vec![vec![Complex32::new(0.0, 0.0); le]; bins];
+        let mut buffer = vec![Complex32::new(0.0, 0.0); nfft];
+        for t in 2..2 + le {
+            for (n, b) in buffer.iter_mut().enumerate() {
+                *b = Complex32::new(x[t * hl + n] * self.window[n], 0.0);
+            }
+            self.forward.process(&mut buffer);
+            for f in 0..bins {
+                out[f][t - 2] = buffer[f] * norm;
+            }
+        }
+        out
+    }
+
+    /// One channel's `_ispec(z, length)`: z is [nfft/2][frames].
+    pub fn ispec(&self, z: &[Vec<Complex32>], length: usize) -> Vec<f32> {
+        let (hl, nfft) = (self.hop, self.nfft);
+        let frames_in = z.first().map_or(0, Vec::len);
+        // F.pad(z, (0, 0, 0, 1)): a zero Nyquist bin; F.pad(z, (2, 2)): two empty frames each side.
+        let frames = frames_in + 4;
+        let pad = hl / 2 * 3;
+        let le = hl * length.div_ceil(hl) + 2 * pad;
+        let total = (frames - 1) * hl + nfft;
+        let mut signal = vec![0f32; total];
+        let mut envelope = vec![0f32; total];
+        let scale = (nfft as f32).sqrt() / nfft as f32;
+        let mut buffer = vec![Complex32::new(0.0, 0.0); nfft];
+        for t in 0..frames {
+            let column = t.checked_sub(2).filter(|c| *c < frames_in);
+            for b in buffer.iter_mut() {
+                *b = Complex32::new(0.0, 0.0);
+            }
+            if let Some(c) = column {
+                // Hermitian: bins 0..nfft/2 given, nfft/2 is zero.
+                for f in 0..nfft / 2 {
+                    let v = z[f][c];
+                    buffer[f] = v;
+                    if f > 0 {
+                        buffer[nfft - f] = v.conj();
+                    }
+                }
+                // irfft ignores the imaginary part of the DC (and Nyquist) bin.
+                buffer[0].im = 0.0;
+                self.inverse.process(&mut buffer);
+            }
+            for n in 0..nfft {
+                let w = self.window[n];
+                signal[t * hl + n] += buffer[n].re * scale * w;
+                envelope[t * hl + n] += w * w;
+            }
+        }
+        // center=True: drop nfft/2 at the start; length=le.
+        let start = nfft / 2;
+        let x: Vec<f32> = (0..le)
+            .map(|i| {
+                let j = start + i;
+                if j < total && envelope[j] > 1e-11 { signal[j] / envelope[j] } else { 0.0 }
+            })
+            .collect();
+        x[pad..pad + length].to_vec()
+    }
+}
+
+pub struct Demucs {
+    session: Session,
+    pub sample_rate: u32,
+    pub segment_length: usize,
+    pub sources: Vec<String>,
+    spectrogram: Spectrogram,
+}
+
+impl Demucs {
+    pub fn load(folder: &Path, device: &str) -> Result<Demucs, String> {
+        let meta = read_json(&folder.join("htdemucs.json"))?;
+        let number = |k: &str| meta.get(k).and_then(Value::as_u64).ok_or(format!("htdemucs.json has no {k}"));
+        Ok(Demucs {
+            session: session(&folder.join("htdemucs.onnx"), device)?,
+            sample_rate: number("sample_rate")? as u32,
+            segment_length: number("segment_length")? as usize,
+            sources: meta
+                .get("sources")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
+            spectrogram: Spectrogram::new(number("nfft")? as usize, number("hop")? as usize),
+        })
+    }
+
+    /// One segment (exactly `segment_length` samples a channel) through the network: the chosen source's two
+    /// channels.
+    fn segment(&mut self, mix: &[Vec<f32>; 2], source: usize) -> Result<[Vec<f32>; 2], String> {
+        let length = self.segment_length;
+        let specs: Vec<Vec<Vec<Complex32>>> = mix.iter().map(|c| self.spectrogram.spec(c)).collect();
+        let (freqs, frames) = (specs[0].len(), specs[0][0].len());
+        // Complex as channels: [re0, im0, re1, im1].
+        let mut mag = Vec::with_capacity(4 * freqs * frames);
+        for spec in &specs {
+            for part in 0..2 {
+                for row in spec {
+                    mag.extend(row.iter().map(|v| if part == 0 { v.re } else { v.im }));
+                }
+            }
+        }
+        let wave: Vec<f32> = mix.iter().flatten().copied().collect();
+        let mix_tensor = Tensor::from_array(([1usize, 2, length], wave)).map_err(|e| e.to_string())?;
+        let mag_tensor = Tensor::from_array(([1usize, 4, freqs, frames], mag)).map_err(|e| e.to_string())?;
+        let outputs =
+            self.session.run(ort::inputs!["mix" => mix_tensor, "mag" => mag_tensor]).map_err(|e| e.to_string())?;
+        let (_, spec_out) = outputs["spec"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+        let (_, wave_out) = outputs["wave"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+        let plane = freqs * frames;
+        let mut out: [Vec<f32>; 2] = [vec![], vec![]];
+        for (ch, channel) in out.iter_mut().enumerate() {
+            let base = (source * 4 + ch * 2) * plane;
+            let z: Vec<Vec<Complex32>> = (0..freqs)
+                .map(|f| {
+                    (0..frames)
+                        .map(|t| {
+                            Complex32::new(spec_out[base + f * frames + t], spec_out[base + plane + f * frames + t])
+                        })
+                        .collect()
+                })
+                .collect();
+            let x = self.spectrogram.ispec(&z, length);
+            let time = &wave_out[(source * 2 + ch) * length..(source * 2 + ch + 1) * length];
+            *channel = x.iter().zip(time).map(|(a, b)| a + b).collect();
+        }
+        Ok(out)
+    }
+
+    /// `apply_model(split=True, overlap=0.25, shifts=0)` for one source: overlapping segments, cross-faded with a
+    /// triangle.
+    pub fn separate(&mut self, mix: &[Vec<f32>; 2], source: &str) -> Result<[Vec<f32>; 2], String> {
+        let source = self.sources.iter().position(|s| s == source).ok_or(format!("Demucs has no {source} source"))?;
+        let length = mix[0].len();
+        let segment = self.segment_length;
+        let stride = (0.75 * segment as f64) as usize;
+        let weight: Vec<f32> = {
+            let half = segment / 2;
+            let mut w: Vec<f32> = (1..=half).map(|v| v as f32).collect();
+            w.extend((1..=segment - half).rev().map(|v| v as f32));
+            let max = w.iter().cloned().fold(0.0, f32::max);
+            w.iter().map(|v| v / max).collect()
+        };
+        let mut out = [vec![0f32; length], vec![0f32; length]];
+        let mut sum = vec![0f32; length];
+        let mut offset = 0;
+        while offset < length {
+            let chunk = segment.min(length - offset);
+            // TensorChunk.padded: centred on the chunk, zeros outside the track.
+            let delta = segment - chunk;
+            let start = offset as isize - (delta / 2) as isize;
+            let take = |c: &Vec<f32>| -> Vec<f32> {
+                (0..segment as isize)
+                    .map(|i| {
+                        let j = start + i;
+                        if j >= 0 && (j as usize) < length { c[j as usize] } else { 0.0 }
+                    })
+                    .collect()
+            };
+            let piece = [take(&mix[0]), take(&mix[1])];
+            let result = self.segment(&piece, source)?;
+            // center_trim to the chunk's length.
+            let trim = delta / 2;
+            for ch in 0..2 {
+                for i in 0..chunk {
+                    out[ch][offset + i] += weight[i] * result[ch][trim + i];
+                }
+            }
+            for i in 0..chunk {
+                sum[offset + i] += weight[i];
+            }
+            offset += stride;
+        }
+        for ch in out.iter_mut() {
+            for (v, s) in ch.iter_mut().zip(&sum) {
+                *v /= *s;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The two channels Demucs takes: a mono file twice, the first two of more.
+fn stereo(audio: &Audio) -> [Vec<f32>; 2] {
+    match audio.channels.len() {
+        0 => [vec![], vec![]],
+        1 => [audio.channels[0].clone(), audio.channels[0].clone()],
+        _ => [audio.channels[0].clone(), audio.channels[1].clone()],
+    }
+}
+
+/// The models, loaded once for however many songs: a night's set reuses them.
+pub struct OnnxAligner {
+    folder: PathBuf,
+    device: String,
+    characters: Option<Characters>,
+    demucs: Option<Demucs>,
+}
+
+impl OnnxAligner {
+    pub fn new(folder: Option<&Path>, device: &str) -> OnnxAligner {
+        OnnxAligner { folder: models_folder(folder), device: device.into(), characters: None, demucs: None }
+    }
+
+    /// The vocal stem, mono at 16 kHz: the backing track out of the way of the alignment.
+    pub fn vocals(&mut self, path: &Path) -> Result<Vec<f32>, String> {
+        if self.demucs.is_none() {
+            self.demucs = Some(Demucs::load(&self.folder, &self.device)?);
+        }
+        let demucs = self.demucs.as_mut().unwrap();
+        let audio = audio::load(path)?;
+        let [l, r] = stereo(&audio);
+        let mix =
+            [audio::resample(&l, audio.rate, demucs.sample_rate), audio::resample(&r, audio.rate, demucs.sample_rate)];
+        // Normalized by the mono reference, as the Python tool did.
+        let reference: Vec<f32> = mix[0].iter().zip(&mix[1]).map(|(a, b)| (a + b) / 2.0).collect();
+        let n = reference.len().max(2) as f64;
+        let mean = reference.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let std = (reference.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt() + 1e-8;
+        let normalized = mix.map(|c| c.iter().map(|&x| ((x as f64 - mean) / std) as f32).collect::<Vec<f32>>());
+        let stem = demucs.separate(&normalized, "vocals")?;
+        let mono: Vec<f32> =
+            stem[0].iter().zip(&stem[1]).map(|(a, b)| (((*a + *b) as f64 / 2.0) * std + mean) as f32).collect();
+        Ok(audio::resample(&mono, demucs.sample_rate, SAMPLE_RATE))
+    }
+
+    /// The whole mix, mono at 16 kHz, for when separation is off.
+    pub fn mixed(&self, path: &Path) -> Result<Vec<f32>, String> {
+        let audio = audio::load(path)?;
+        Ok(audio::resample(&audio.mono(), audio.rate, SAMPLE_RATE))
+    }
+
+    pub fn characters(&mut self) -> Result<&mut Characters, String> {
+        if self.characters.is_none() {
+            eprintln!("Loading the models from {}…", self.folder.display());
+            self.characters = Some(Characters::load(&self.folder, &self.device)?);
+        }
+        Ok(self.characters.as_mut().unwrap())
+    }
+}
+
+impl Aligner for OnnxAligner {
+    fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String> {
+        let samples = if separate { self.vocals(&job.audio)? } else { self.mixed(&job.audio)? };
+        let characters = self.characters()?;
+        let log_probs = characters.log_probs(&samples)?;
+        let aligned = align::align_lines(
+            &job.words.lines,
+            &job.words.times,
+            &log_probs,
+            &*characters,
+            characters.blank,
+            characters.frame_seconds,
+        );
+        Ok(run::timed_lines(&job.words, &aligned))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflect_padding_matches_numpy() {
+        assert_eq!(reflect_pad(&[1.0, 2.0, 3.0, 4.0], 2, 3), [3.0, 2.0, 1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn the_inverse_spectrogram_gives_the_signal_back() {
+        let s = Spectrogram::new(64, 16);
+        let x: Vec<f32> = (0..1000).map(|i| ((i as f32) * 0.07).sin() + 0.3 * ((i as f32) * 0.31).cos()).collect();
+        let z = s.spec(&x);
+        assert_eq!((z.len(), z[0].len()), (32, 1000usize.div_ceil(16)));
+        let back = s.ispec(&z, x.len());
+        // Demucs drops the two outer frames each side (its spectrogram branch fades in over the first hops; the
+        // waveform branch covers them), so the round trip is exact only away from the ends.
+        let error = x.iter().zip(&back).skip(64).take(1000 - 128).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(error < 1e-4, "{error}");
+    }
+}

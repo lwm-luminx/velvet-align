@@ -1,3 +1,5 @@
+/target
 __pycache__/
 .pytest_cache/
 *.egg-info/
+tests/public_domain/.cache/

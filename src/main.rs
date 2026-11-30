@@ -1,0 +1,274 @@
+//! velvet-align: times a song's lyrics syllable by syllable from an audio file the venue owns, on this Mac, and
+//! writes the Velvet JSON timing file into Velvet Display's Timing folder.
+//!
+//!     velvet-align --audio "Song.m4a" --title "Song" --artist "Artist" --lyrics-folder ".../Lyrics" --out ".../Timing"
+//!
+//! A night's whole set at once: every audio file in a folder, or a playlist's tracks matched to the audio files in a
+//! folder (`--playlist`, a CSV or JSON track list), skipping songs already timed:
+//!
+//!     velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv"
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{ArgGroup, Parser};
+use velvet_align::run::{self, Options, Prepared, Session, Song};
+use velvet_align::{agent, text};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "velvet-align",
+    version,
+    about = "Times a song's lyrics syllable by syllable from an audio file the venue owns, on this Mac."
+)]
+#[command(group(ArgGroup::new("source").required(true)
+    .args(["audio", "folder", "watch", "install_agent", "uninstall_agent"])))]
+struct Args {
+    /// the song, from a file the venue owns
+    #[arg(long)]
+    audio: Option<PathBuf>,
+    /// time every audio file in this folder (and its subfolders), skipping songs already timed
+    #[arg(long)]
+    folder: Option<PathBuf>,
+    /// run in the background, timing the folders Velvet Display hands over (its Time These Songs button) and songs
+    /// marked as badly timed
+    #[arg(long)]
+    watch: bool,
+    /// start --watch now and at every login (a launchd agent), so Velvet Display can time folders
+    #[arg(long)]
+    install_agent: bool,
+    /// stop and remove that launchd agent
+    #[arg(long)]
+    uninstall_agent: bool,
+    /// with --folder: only this playlist's tracks, in its order, matched to the folder's files; a CSV (Exportify's
+    /// columns) or JSON track list with Spotify IDs, titles, artists, ISRCs
+    #[arg(long)]
+    playlist: Option<PathBuf>,
+    /// with --playlist: write the tracks that have no audio file in the folder to this CSV
+    #[arg(long)]
+    missing: Option<PathBuf>,
+    /// with --folder: say what would be timed, without loading the models
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    artist: Option<String>,
+    #[arg(long)]
+    album: Option<String>,
+    #[arg(long)]
+    isrc: Option<String>,
+    /// MusicBrainz recording ID
+    #[arg(long)]
+    mbid: Option<String>,
+    /// a Spotify track ID that plays this recording
+    #[arg(long = "spotify-track")]
+    spotify_track: Vec<String>,
+    /// a work the recording sings: title=...,kind=original|cover|variant|medley|mashup,start=s,end=s,iswc=...,mbid=...
+    #[arg(long)]
+    work: Vec<String>,
+    /// the venue's LRC, TTML or text file
+    #[arg(long)]
+    lyrics: Option<PathBuf>,
+    /// Velvet Display's Lyrics folder, to find the venue's file by name
+    #[arg(long)]
+    lyrics_folder: Option<PathBuf>,
+    /// defaults to MUSIXMATCH_API_KEY; words from Musixmatch are never kept
+    #[arg(long, env = "MUSIXMATCH_API_KEY", hide_env_values = true)]
+    musixmatch_key: Option<String>,
+    /// don't ask AudienceKit (through Velvet Display) for words this Mac has no source for
+    #[arg(long)]
+    no_audiencekit: bool,
+    /// a local MusicBrainz mirror (postgres), for the recording's works
+    #[arg(long)]
+    musicbrainz_dsn: Option<String>,
+    /// MusicBrainz's web service, or a local mirror's (default musicbrainz.org, at most one request a second)
+    #[arg(long)]
+    musicbrainz_server: Option<String>,
+    /// don't ask MusicBrainz for the recording's ID (it lets Velvet Display share the timing of a song with no
+    /// Spotify track)
+    #[arg(long)]
+    no_musicbrainz: bool,
+    /// Velvet Display's Timing folder
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// the models folder (default VELVET_ALIGN_MODELS_DIR, else ~/Library/Application Support/velvet-align/models)
+    #[arg(long)]
+    models: Option<PathBuf>,
+    /// CMUdict's dictionary file, for syllable counts (default VELVET_ALIGN_CMUDICT); without it, a rule of thumb
+    #[arg(long)]
+    cmudict: Option<PathBuf>,
+    /// auto or cpu (auto uses Core ML on a Mac)
+    #[arg(long, default_value = "auto")]
+    device: String,
+    /// align against the whole mix, without Demucs
+    #[arg(long)]
+    no_separate: bool,
+    /// re-run even when this timing is cached
+    #[arg(long)]
+    force: bool,
+}
+
+impl Args {
+    fn options(&self) -> Options {
+        Options {
+            lyrics_folder: self.lyrics_folder.clone(),
+            musixmatch_key: self.musixmatch_key.clone(),
+            no_audiencekit: self.no_audiencekit,
+            musicbrainz_dsn: self.musicbrainz_dsn.clone(),
+            musicbrainz_server: self.musicbrainz_server.clone(),
+            no_musicbrainz: self.no_musicbrainz,
+            out: self.out.clone(),
+            device: self.device.clone(),
+            no_separate: self.no_separate,
+            force: self.force,
+            models: self.models.clone(),
+            dry_run: self.dry_run,
+        }
+    }
+
+    /// The settings the background agent keeps: the folders and models it was installed with.
+    fn agent_arguments(&self) -> Vec<String> {
+        let mut out = vec![];
+        let mut path = |flag: &str, value: &Option<PathBuf>| {
+            if let Some(v) = value {
+                let v = std::path::absolute(v).unwrap_or(v.clone());
+                out.extend([flag.to_string(), v.to_string_lossy().into_owned()]);
+            }
+        };
+        path("--out", &self.out);
+        path("--models", &self.models);
+        path("--cmudict", &self.cmudict);
+        path("--lyrics-folder", &self.lyrics_folder);
+        if self.no_separate {
+            out.push("--no-separate".into());
+        }
+        if self.no_musicbrainz {
+            out.push("--no-musicbrainz".into());
+        }
+        out
+    }
+
+    fn song_details_given(&self) -> bool {
+        self.title.is_some()
+            || self.artist.is_some()
+            || self.album.is_some()
+            || self.isrc.is_some()
+            || self.mbid.is_some()
+            || !self.spotify_track.is_empty()
+            || !self.work.is_empty()
+            || self.lyrics.is_some()
+    }
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    text::load_cmudict(args.cmudict.as_deref());
+    ExitCode::from(match run_cli(&args) {
+        Ok(code) => code as u8,
+        Err(error) => {
+            eprintln!("{error}");
+            2
+        }
+    })
+}
+
+fn run_cli(args: &Args) -> Result<i32, String> {
+    if args.uninstall_agent {
+        agent::uninstall();
+        println!("Stopped and removed the background aligner.");
+        return Ok(0);
+    }
+    if args.install_agent {
+        let path = agent::install(&args.agent_arguments())?;
+        println!(
+            "The background aligner runs now and at every login ({}). Velvet Display's Time These Songs button \
+                  hands it folders; its log is ~/Library/Logs/velvet-align.log.",
+            path.display()
+        );
+        return Ok(0);
+    }
+    let options = args.options();
+    if args.watch {
+        let mut session = Session::new(options.clone());
+        let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
+        let force = options.force;
+        let mut run_folder = |folder: &std::path::Path,
+                              playlist: Option<&std::path::Path>,
+                              job_force: bool,
+                              progress: Option<run::Progress>| {
+            session.options.force = force || job_force;
+            run::run_batch(&mut session, &mut *aligner, folder, playlist, None, progress)
+        };
+        agent::watch(&run::default_folder("Timing Jobs"), &options.out(), &mut run_folder, Duration::from_secs(10));
+    }
+    if let Some(folder) = &args.folder {
+        if args.song_details_given() {
+            return Err(
+                "--title, --artist, --album, --isrc, --mbid, --spotify-track, --work and --lyrics are for one \
+                        --audio file; a folder's songs come from their tags, file names or the playlist."
+                    .into(),
+            );
+        }
+        let mut session = Session::new(options.clone());
+        let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
+        return run::run_batch(
+            &mut session,
+            &mut *aligner,
+            folder,
+            args.playlist.as_deref(),
+            args.missing.as_deref(),
+            None,
+        );
+    }
+    if args.playlist.is_some() || args.missing.is_some() || args.dry_run {
+        return Err("--playlist, --missing and --dry-run go with --folder.".into());
+    }
+    let audio = args.audio.clone().unwrap_or_default();
+    if !audio.is_file() {
+        return Err(format!("No audio file at {}", audio.display()));
+    }
+    let song = Song {
+        audio,
+        title: args.title.clone(),
+        artist: args.artist.clone(),
+        album: args.album.clone(),
+        isrc: args.isrc.clone(),
+        mbid: args.mbid.clone(),
+        spotify_track_ids: args.spotify_track.clone(),
+        works: args.work.clone(),
+        lyrics: args.lyrics.clone(),
+        words: None,
+    };
+    let separate = !options.no_separate;
+    let model = run::model_name(separate);
+    let out = options.out();
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut session = Session::new(options.clone());
+    match session.prepare(&song, &model, &out, None)? {
+        Prepared::Outcome(run::REQUESTED) => {
+            eprintln!(
+                "Asked AudienceKit for the words through Velvet Display (it must be running and signed in): run \
+                       this again in a minute."
+            );
+            Ok(3)
+        }
+        Prepared::Outcome(run::NO_LYRICS) => {
+            eprintln!(
+                "No lyrics: give --lyrics, put the venue's file in the Lyrics folder, or set MUSIXMATCH_API_KEY."
+            );
+            Ok(3)
+        }
+        Prepared::Outcome(_) => {
+            println!("Already timed in {}", out.display());
+            Ok(0)
+        }
+        Prepared::Job(job) => {
+            let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
+            let lines = aligner.lines(&job, job.separate.unwrap_or(separate))?;
+            println!("{}", run::write(&job, &lines, &model)?);
+            Ok(0)
+        }
+    }
+}
