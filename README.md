@@ -115,10 +115,20 @@ The `tags` and `cmudict` extras are GPL. They are optional and installed only wh
 
 ## Contributing
 
-Issues and pull requests are welcome. Please keep lyrics and audio out of issues, tests and fixtures: use made-up lines, as the tests do.
+Issues and pull requests are welcome. Please keep copyrighted lyrics and audio out of issues, tests and fixtures: use made-up lines, or add a public domain song to `tests/public_domain/songs.json` by its source.
 
 ## Test
 
 ```sh
 pip install -e ".[test]" && pytest -q
 ```
+
+The tests use made-up lines, plus real public domain songs that are never committed: `tests/public_domain/songs.json` lists each song's source (words from Wikisource, recordings from Wikimedia Commons, US public domain) and its sha256, and `fetch.py` downloads them into `tests/public_domain/.cache/`. Without them those tests are skipped.
+
+```sh
+python tests/public_domain/fetch.py                       # words and recordings, checked against songs.json
+pytest -q                                                 # the model-free tests, public domain songs included
+VELVET_ALIGN_MODELS=1 pytest -q -s tests/test_public_domain_models.py   # end to end with the models (slow)
+```
+
+The end-to-end run times each public domain recording against the vocal stem and the whole mix, and checks that the lines come in order, at least 80% of them unflagged. A song with `reference.line_starts` in songs.json (measured by ear) is also checked to within half a second. To add a song, add its Wikisource page and Commons file to songs.json, then `fetch.py --pin` and review the diff.

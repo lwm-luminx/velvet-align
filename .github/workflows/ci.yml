@@ -18,4 +18,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[test]"
+      # Public domain songs from Wikisource and Wikimedia Commons, for tests/test_public_domain.py.
+      - run: python tests/public_domain/fetch.py
       - run: pytest -q

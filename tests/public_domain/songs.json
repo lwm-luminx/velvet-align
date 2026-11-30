@@ -1,0 +1,40 @@
+{
+ "about": "Public domain songs for velvet-align's tests. Nothing here is copied into the repository: fetch.py downloads each text and recording from its source into .cache/ (git-ignored) and checks it against the pinned sha256. Lyrics come from Wikisource's raw wikitext (<poem> blocks); recordings from Wikimedia Commons. US public domain: published before 1931 (works) and before 1926 (sound recordings).",
+ "songs": [
+  {
+   "id": "daisy-bell",
+   "title": "Daisy Bell",
+   "words_and_music": "Harry Dacre",
+   "published": 1892,
+   "lyrics": {
+    "source": "https://en.wikisource.org/wiki/Daisy_Bell",
+    "raw": "https://en.wikisource.org/w/index.php?title=Daisy_Bell&action=raw",
+    "license": "Public domain (published 1892)",
+    "sha256": null
+   },
+   "recording": {
+    "performer": "Edward M. Favor",
+    "year": 1894,
+    "source": "https://commons.wikimedia.org/wiki/File:Daisy_Bell_sung_by_Edward_M._Favor.ogg",
+    "download": "https://commons.wikimedia.org/wiki/Special:FilePath/Daisy_Bell_sung_by_Edward_M._Favor.ogg",
+    "license": "Public domain (US sound recording published 1894)",
+    "sha256": null
+   },
+   "reference": null
+  },
+  {
+   "id": "the-star",
+   "title": "The Star",
+   "words_and_music": "Jane Taylor (words)",
+   "published": 1806,
+   "lyrics": {
+    "source": "https://en.wikisource.org/wiki/The_Star_(Taylor)",
+    "raw": "https://en.wikisource.org/w/index.php?title=The_Star_(Taylor)&action=raw",
+    "license": "Public domain (published 1806)",
+    "sha256": null
+   },
+   "recording": null,
+   "reference": null
+  }
+ ]
+}

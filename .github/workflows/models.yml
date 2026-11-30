@@ -1,0 +1,31 @@
+name: Models
+
+# The end-to-end run with Demucs and wav2vec2 on public domain recordings. Slow (about 1.5 GB of models), so it runs
+# by hand and once a week, not on every push.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 9 * * 1"
+
+jobs:
+  public-domain:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/torch
+          key: models-${{ hashFiles('velvet_align/audio.py') }}
+      - run: brew install chromaprint
+      - run: pip install -e ".[align,test]"
+      - run: python tests/public_domain/fetch.py
+      - run: pytest -q -s tests/test_public_domain_models.py
+        env:
+          VELVET_ALIGN_MODELS: "1"
+          # GitHub's macOS runners have no Metal GPU for PyTorch.
+          PYTORCH_ENABLE_MPS_FALLBACK: "1"
