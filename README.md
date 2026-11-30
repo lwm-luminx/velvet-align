@@ -17,14 +17,16 @@ velvet-align is a timing tool, not a source of music or lyrics, and it does not 
 3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. Given CMUdict's dictionary file (`--cmudict`, or `VELVET_ALIGN_CMUDICT`), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
 4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
 
-velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in `archive/python` (it exports the models, below).
+velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in [`archive/python`](https://github.com/lwm-luminx/velvet-align/tree/main/archive/python) in the repository (it exports the models, below); it isn't part of the crates.io package.
 
 ## Install
 
 ```sh
 brew install onnxruntime chromaprint       # ONNX Runtime for the models; fpcalc for the recording's fingerprint
-cargo install --git https://github.com/lwm-luminx/velvet-align
+cargo install velvet-align                 # from crates.io; or --git https://github.com/lwm-luminx/velvet-align
 ```
+
+As a Rust library: `cargo add velvet-align` (add `default-features = false` to leave out the models and audio decoding).
 
 Then put the models in `~/Library/Application Support/velvet-align/models` (or pass `--models`, or set `VELVET_ALIGN_MODELS_DIR`).
 
