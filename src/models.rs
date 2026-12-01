@@ -1,17 +1,18 @@
 //! The models, on this Mac, through ONNX Runtime (the same `libonnxruntime.dylib` Arbiter bundles, loaded at run
 //! time, on the CPU unless `device` is "coreml"): Demucs (`htdemucs`) for the vocal stem and a wav2vec2 character model
-//! (`facebook/wav2vec2-large-960h-lv60-self`) for per-frame letter probabilities. No Python.
+//! (`facebook/wav2vec2-large-robust-ft-libri-960h`) for per-frame letter probabilities. No Python.
 //!
-//! The models folder holds what `archive/python/export_onnx.py` writes once from the original PyTorch models (or a
-//! release of this repository ships):
+//! The models folder holds what [`crate::download`] fetches from Hugging Face the first time (or what
+//! `archive/python/export_onnx.py` writes from the original PyTorch models):
 //!
-//! - `wav2vec2.onnx` (`input_values` [1, samples] -> `logits` [1, frames, vocabulary]) and `wav2vec2.json`
-//!   (`{"vocabulary": {"<pad>": 0, "|": 4, "E": 5, ...}, "sample_rate": 16000, "frame_seconds": 0.02,
-//!   "normalize": true}`).
-//! - `htdemucs.onnx`: the network between Demucs's spectrogram and its inverse (`mix` [1, 2, L], `mag` [1, 4, F, T]
-//!   -> `spec` [1, S, 4, F, T], `wave` [1, S, 2, L]) and `htdemucs.json` (`{"sample_rate": 44100,
-//!   "segment_length": L, "sources": [...], "nfft": 4096, "hop": 1024}`). The STFT and its inverse are done here,
-//!   as Demucs does them, because ONNX has no inverse STFT.
+//! - `wav2vec2.onnx` (`input_values` [1, samples] -> `logits` [1, frames, vocabulary]; the JSON's `input` and
+//!   `output` rename them) and `wav2vec2.json` (`{"vocabulary": {"<pad>": 0, "|": 4, "E": 5, ...},
+//!   "sample_rate": 16000, "frame_seconds": 0.02, "normalize": true}`).
+//! - `htdemucs.onnx` and `htdemucs.json` (`{"sample_rate": 44100, "segment_length": L, "sources": [...]}`), one of
+//!   two graphs. With `"graph": "waveform"`, the whole model (`mix` [1, 2, L] -> `stems` [1, S, 2, L]). Otherwise the
+//!   network between Demucs's spectrogram and its inverse (`mix` [1, 2, L], `mag` [1, 4, F, T] -> `spec`
+//!   [1, S, 4, F, T], `wave` [1, S, 2, L]; the JSON adds `"nfft": 4096, "hop": 1024`), with the STFT and its inverse
+//!   done here, as Demucs does them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,6 +119,8 @@ pub struct Characters {
     pub frame_seconds: f64,
     /// Each chunk to zero mean and unit variance first, as the model's feature extractor does.
     pub normalize: bool,
+    input: String,
+    output: String,
 }
 
 impl Tokens for Characters {
@@ -144,7 +147,9 @@ impl Characters {
         let frame_seconds = meta.get("frame_seconds").and_then(Value::as_f64).unwrap_or(0.02);
         let normalize = meta.get("normalize").and_then(Value::as_bool).unwrap_or(true);
         let session = session(&folder.join("wav2vec2.onnx"), device, true)?;
-        Ok(Characters { session, vocabulary, blank, frame_seconds, normalize })
+        let name = |k: &str, default: &str| meta.get(k).and_then(Value::as_str).unwrap_or(default).to_string();
+        let (input, output) = (name("input", "input_values"), name("output", "logits"));
+        Ok(Characters { session, vocabulary, blank, frame_seconds, normalize, input, output })
     }
 
     /// Frames x vocabulary, in 30-second chunks, each normalized as Wav2Vec2FeatureExtractor does.
@@ -164,8 +169,9 @@ impl Characters {
             let (mean, scale) = if self.normalize { (mean, 1.0 / (var + 1e-7).sqrt()) } else { (0.0, 1.0) };
             let input: Vec<f32> = piece.iter().map(|&x| ((x as f64 - mean) * scale) as f32).collect();
             let tensor = Tensor::from_array(([1usize, input.len()], input)).map_err(|e| e.to_string())?;
-            let outputs = self.session.run(ort::inputs!["input_values" => tensor]).map_err(|e| e.to_string())?;
-            let (shape, logits) = outputs["logits"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+            let outputs = self.session.run(ort::inputs![self.input.as_str() => tensor]).map_err(|e| e.to_string())?;
+            let (shape, logits) =
+                outputs[self.output.as_str()].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
             let (frames, vocabulary) = (shape[1] as usize, shape[2] as usize);
             if first {
                 out = LogProbs::new(0, vocabulary, vec![]);
@@ -324,13 +330,18 @@ pub struct Demucs {
     pub sample_rate: u32,
     pub segment_length: usize,
     pub sources: Vec<String>,
-    spectrogram: Spectrogram,
+    /// The STFT done here, for the graph that leaves it out; None for the whole model (`"graph": "waveform"`).
+    spectrogram: Option<Spectrogram>,
+    input: String,
+    output: String,
 }
 
 impl Demucs {
     pub fn load(folder: &Path, device: &str) -> Result<Demucs, String> {
         let meta = read_json(&folder.join("htdemucs.json"))?;
         let number = |k: &str| meta.get(k).and_then(Value::as_u64).ok_or(format!("htdemucs.json has no {k}"));
+        let waveform = meta.get("graph").and_then(Value::as_str) == Some("waveform");
+        let name = |k: &str, default: &str| meta.get(k).and_then(Value::as_str).unwrap_or(default).to_string();
         Ok(Demucs {
             session: session(&folder.join("htdemucs.onnx"), device, false)?,
             sample_rate: number("sample_rate")? as u32,
@@ -340,7 +351,13 @@ impl Demucs {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
                 .unwrap_or_default(),
-            spectrogram: Spectrogram::new(number("nfft")? as usize, number("hop")? as usize),
+            spectrogram: if waveform {
+                None
+            } else {
+                Some(Spectrogram::new(number("nfft")? as usize, number("hop")? as usize))
+            },
+            input: name("input", "mix"),
+            output: name("output", "stems"),
         })
     }
 
@@ -348,7 +365,17 @@ impl Demucs {
     /// channels.
     fn segment(&mut self, mix: &[Vec<f32>; 2], source: usize) -> Result<[Vec<f32>; 2], String> {
         let length = self.segment_length;
-        let specs: Vec<Vec<Vec<Complex32>>> = mix.iter().map(|c| self.spectrogram.spec(c)).collect();
+        let wave: Vec<f32> = mix.iter().flatten().copied().collect();
+        let mix_tensor = Tensor::from_array(([1usize, 2, length], wave)).map_err(|e| e.to_string())?;
+        let Some(spectrogram) = &self.spectrogram else {
+            // The whole model: stems [1, S, 2, L].
+            let outputs =
+                self.session.run(ort::inputs![self.input.as_str() => mix_tensor]).map_err(|e| e.to_string())?;
+            let (_, stems) = outputs[self.output.as_str()].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+            let channel = |ch: usize| stems[(source * 2 + ch) * length..(source * 2 + ch + 1) * length].to_vec();
+            return Ok([channel(0), channel(1)]);
+        };
+        let specs: Vec<Vec<Vec<Complex32>>> = mix.iter().map(|c| spectrogram.spec(c)).collect();
         let (freqs, frames) = (specs[0].len(), specs[0][0].len());
         // Complex as channels: [re0, im0, re1, im1].
         let mut mag = Vec::with_capacity(4 * freqs * frames);
@@ -359,8 +386,6 @@ impl Demucs {
                 }
             }
         }
-        let wave: Vec<f32> = mix.iter().flatten().copied().collect();
-        let mix_tensor = Tensor::from_array(([1usize, 2, length], wave)).map_err(|e| e.to_string())?;
         let mag_tensor = Tensor::from_array(([1usize, 4, freqs, frames], mag)).map_err(|e| e.to_string())?;
         let outputs =
             self.session.run(ort::inputs!["mix" => mix_tensor, "mag" => mag_tensor]).map_err(|e| e.to_string())?;
@@ -379,7 +404,7 @@ impl Demucs {
                         .collect()
                 })
                 .collect();
-            let x = self.spectrogram.ispec(&z, length);
+            let x = spectrogram.ispec(&z, length);
             let time = &wave_out[(source * 2 + ch) * length..(source * 2 + ch + 1) * length];
             *channel = x.iter().zip(time).map(|(a, b)| a + b).collect();
         }
@@ -454,16 +479,33 @@ pub struct OnnxAligner {
     device: String,
     characters: Option<Characters>,
     demucs: Option<Demucs>,
+    downloaded: bool,
 }
 
 impl OnnxAligner {
     pub fn new(folder: Option<&Path>, device: &str) -> OnnxAligner {
-        OnnxAligner { folder: models_folder(folder), device: device.into(), characters: None, demucs: None }
+        OnnxAligner {
+            folder: models_folder(folder),
+            device: device.into(),
+            characters: None,
+            demucs: None,
+            downloaded: false,
+        }
+    }
+
+    /// The models from Hugging Face, the first time (see [`crate::download`]).
+    fn download(&mut self) -> Result<(), String> {
+        if !self.downloaded {
+            crate::download::ensure(&self.folder)?;
+            self.downloaded = true;
+        }
+        Ok(())
     }
 
     /// The vocal stem, mono at 16 kHz: the backing track out of the way of the alignment.
     pub fn vocals(&mut self, path: &Path) -> Result<Vec<f32>, String> {
         if self.demucs.is_none() {
+            self.download()?;
             self.demucs = Some(Demucs::load(&self.folder, &self.device)?);
         }
         let demucs = self.demucs.as_mut().unwrap();
@@ -491,6 +533,7 @@ impl OnnxAligner {
 
     pub fn characters(&mut self) -> Result<&mut Characters, String> {
         if self.characters.is_none() {
+            self.download()?;
             eprintln!("Loading the models from {}…", self.folder.display());
             self.characters = Some(Characters::load(&self.folder, &self.device)?);
         }
