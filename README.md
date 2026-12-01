@@ -13,7 +13,7 @@ velvet-align is a timing tool, not a source of music or lyrics, and it does not 
 - **Your responsibility.** Whether a venue may play a recording and show its words in public is between the venue, its performing-rights and lyric licenses, and the rights holders. This repository holds no lyrics or audio, and its tests use made-up lines.
 
 1. **Vocal stem.** Demucs (`htdemucs`) separates the vocals so the backing track doesn't disturb the alignment.
-2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-960h-lv60-self`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`src/ctc.rs`). With line timing (an LRC file), each line is aligned inside its own window and checked against it.
+2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-robust-ft-libri-960h`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`src/ctc.rs`). With line timing (an LRC file), each line is aligned inside its own window and checked against it.
 3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. Given CMUdict's dictionary file (`--cmudict`, or `VELVET_ALIGN_CMUDICT`), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
 4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
 
@@ -28,18 +28,25 @@ cargo install velvet-align                 # from crates.io; or --git https://gi
 
 As a Rust library: `cargo add velvet-align` (add `default-features = false` to leave out the models and audio decoding).
 
-Then put the models in `~/Library/Application Support/velvet-align/models` (or pass `--models`, or set `VELVET_ALIGN_MODELS_DIR`).
+The models (1.6 GB) are downloaded from Hugging Face into `~/Library/Application Support/velvet-align/models` the first time a song is timed (or into `--models`, or `VELVET_ALIGN_MODELS_DIR`).
 
 ### Models
 
-The models folder holds four files: `wav2vec2.onnx` and `wav2vec2.json`, and `htdemucs.onnx` and `htdemucs.json`. `archive/python/export_onnx.py` makes them once from the original PyTorch models, and checks each export against PyTorch before it writes the JSON:
+The models folder holds four files: `wav2vec2.onnx` and `wav2vec2.json`, and `htdemucs.onnx` and `htdemucs.json`. velvet-align downloads the two ONNX files, checks each against the SHA-256 pinned in `src/download.rs`, and writes the JSON beside it. Both are ONNX conversions of Meta's original weights, made by others and checked against the PyTorch originals before they were pinned:
+
+| File | Model | Converted by | Checked against PyTorch |
+| --- | --- | --- | --- |
+| `wav2vec2.onnx` (1.26 GB) | [`facebook/wav2vec2-large-robust-ft-libri-960h`](https://huggingface.co/facebook/wav2vec2-large-robust-ft-libri-960h) | [`darjusul/wav2vec2-ONNX-collection`](https://huggingface.co/darjusul/wav2vec2-ONNX-collection) | the same letter in every frame; logits within 5.7e-3 |
+| `htdemucs.onnx` (316 MB) | `htdemucs` ([facebookresearch/demucs](https://github.com/facebookresearch/demucs)) | [`StemSplitio/htdemucs-onnx`](https://huggingface.co/StemSplitio/htdemucs-onnx) | within 1.2e-4 of `model(mix)` |
+
+The wav2vec2 model is the "robust" one: pretrained on noisy and varied speech (Libri-Light, Common Voice, Switchboard, Fisher) as well as audiobooks, then fine-tuned on LibriSpeech. On an 1894 cylinder recording it was about 11 times as confident as `wav2vec2-large-960h-lv60-self`, the model velvet-align used before, and as good on clean speech.
+
+A folder that holds the earlier exports of `wav2vec2-large-960h-lv60-self` and `htdemucs` is brought up to date. A folder whose JSON names another model is left alone, and `VELVET_ALIGN_NO_DOWNLOAD=1` uses the folder as it is, never downloading. `archive/python/export_onnx.py` still exports the original PyTorch models (the JSON can rename the graph's input and output, and `htdemucs.json` without `"graph": "waveform"` means the network between Demucs's spectrogram and its inverse, which are then done in Rust):
 
 ```sh
 python3 -m venv /tmp/export && /tmp/export/bin/pip install torch torchaudio "transformers<5" demucs onnx onnxruntime
-/tmp/export/bin/python archive/python/export_onnx.py ~/Library/Application\ Support/velvet-align/models
+/tmp/export/bin/python archive/python/export_onnx.py /path/to/models
 ```
-
-Demucs's spectrogram and its inverse are done in Rust, as Demucs does them, because ONNX has no inverse STFT; the ONNX file is the network between them.
 
 ### ONNX Runtime
 
@@ -140,8 +147,8 @@ velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust 
 | --- | --- | --- |
 | Symphonia | decoding audio | MPL-2.0 (file-level copyleft: changes to its own files stay MPL; linking is fine) |
 | ONNX Runtime (loaded at run time, not linked) | running the models | MIT |
-| Demucs `htdemucs` weights | the vocal stem | MIT |
-| `facebook/wav2vec2-large-960h-lv60-self` weights | letter probabilities | Apache-2.0 |
+| Demucs `htdemucs` weights (downloaded, not bundled) | the vocal stem | MIT |
+| `facebook/wav2vec2-large-robust-ft-libri-960h` weights (downloaded, not bundled) | letter probabilities | Apache-2.0 |
 | Chromaprint `fpcalc` (Homebrew, run as a separate program) | the recording's fingerprint | LGPL-2.1 |
 | CMUdict dictionary file (optional, `--cmudict`) | syllable counts | BSD-2-Clause |
 | PyTorch, transformers, Demucs (only to export the models, `archive/python`) | making the ONNX files | BSD-style, Apache-2.0, MIT |

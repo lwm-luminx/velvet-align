@@ -24,7 +24,7 @@ pub const FAILED: &str = "failed";
 pub const REQUESTED: &str = "words asked for";
 
 pub const SEPARATOR: &str = "htdemucs";
-pub const ACOUSTIC_MODEL: &str = "wav2vec2-large-960h-lv60-self";
+pub const ACOUSTIC_MODEL: &str = "wav2vec2-large-robust-ft-libri-960h";
 
 /// The Mac App Store build of Velvet Display keeps its folders in its container.
 pub fn default_folder(name: &str) -> PathBuf {
