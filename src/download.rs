@@ -96,11 +96,43 @@ pub fn ensure(folder: &Path) -> Result<(), String> {
         return Ok(());
     }
     for pinned in [&WAV2VEC2, &HTDEMUCS] {
-        if needed(folder, pinned) {
+        if needed(folder, pinned) && !adopt(folder, pinned)? {
             fetch(folder, pinned)?;
         }
     }
     Ok(())
+}
+
+/// Takes an ONNX file that's already in the folder without its JSON (an app downloaded it, as Velvet Display and
+/// Arbiter do with their own progress) when its SHA-256 is the pinned one: writes the JSON, so it isn't downloaded
+/// again. False when there's nothing to take.
+pub fn adopt(folder: &Path, pinned: &Pinned) -> Result<bool, String> {
+    let onnx = folder.join(format!("{}.onnx", pinned.name));
+    let json_path = folder.join(format!("{}.json", pinned.name));
+    if json_path.exists() || std::fs::metadata(&onnx).map(|m| m.len()).ok() != Some(pinned.bytes) {
+        return Ok(false);
+    }
+    let mut file = std::fs::File::open(&onnx).map_err(|e| format!("{}: {e}", onnx.display()))?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| format!("{}: {e}", onnx.display()))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    if hex::encode(hash.finalize()) != pinned.sha256 {
+        return Ok(false);
+    }
+    write_metadata(folder, pinned)?;
+    Ok(true)
+}
+
+fn write_metadata(folder: &Path, pinned: &Pinned) -> Result<(), String> {
+    let json_path = folder.join(format!("{}.json", pinned.name));
+    let text = serde_json::to_string_pretty(&metadata(pinned)).unwrap() + "\n";
+    std::fs::write(&json_path, text).map_err(|e| format!("{}: {e}", json_path.display()))
 }
 
 fn fetch(folder: &Path, pinned: &Pinned) -> Result<(), String> {
@@ -143,9 +175,7 @@ fn fetch(folder: &Path, pinned: &Pinned) -> Result<(), String> {
         return Err(failed(format!("its SHA-256 is {digest}, not the pinned {}", pinned.sha256)));
     }
     std::fs::rename(&partial, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-    let json_path = folder.join(format!("{}.json", pinned.name));
-    let text = serde_json::to_string_pretty(&metadata(pinned)).unwrap() + "\n";
-    std::fs::write(&json_path, text).map_err(|e| format!("{}: {e}", json_path.display()))
+    write_metadata(folder, pinned)
 }
 
 #[cfg(test)]
@@ -191,5 +221,32 @@ mod tests {
         assert!(!needed(folder_with("htdemucs", Some(metadata(&HTDEMUCS))).path(), &HTDEMUCS));
         let custom = json!({"model": "my own export", "vocabulary": {}});
         assert!(!needed(folder_with("wav2vec2", Some(custom)).path(), &WAV2VEC2));
+    }
+
+    #[test]
+    fn a_file_the_app_downloaded_is_taken_when_its_sha256_is_the_pin() {
+        let bytes = b"stand-in model".to_vec();
+        let pinned = Pinned {
+            name: "wav2vec2",
+            url: "https://example.invalid/model.onnx",
+            sha256: Box::leak(hex::encode(Sha256::digest(&bytes)).into_boxed_str()),
+            bytes: bytes.len() as u64,
+            model: "stand-in",
+            replaces: &[],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!adopt(dir.path(), &pinned).unwrap(), "nothing there");
+        std::fs::write(dir.path().join("wav2vec2.onnx"), &bytes).unwrap();
+        assert!(adopt(dir.path(), &pinned).unwrap());
+        assert!(!needed(dir.path(), &pinned));
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("wav2vec2.json")).unwrap()).unwrap();
+        assert_eq!(meta["sha256"], pinned.sha256);
+        assert!(!adopt(dir.path(), &pinned).unwrap(), "already has its JSON");
+
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("wav2vec2.onnx"), b"something else").unwrap();
+        assert!(!adopt(other.path(), &pinned).unwrap(), "another file");
+        assert!(!other.path().join("wav2vec2.json").exists());
     }
 }
