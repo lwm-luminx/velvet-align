@@ -266,8 +266,8 @@ fn run_cli(args: &Args) -> Result<i32, String> {
         }
         Prepared::Job(job) => {
             let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
-            let lines = aligner.lines(&job, job.separate.unwrap_or(separate))?;
-            println!("{}", run::write(&job, &lines, &model)?);
+            let (lines, pitch) = aligner.align(&job, job.separate.unwrap_or(separate))?;
+            println!("{}", run::write_with_pitch(&job, &lines, pitch.as_ref(), &model)?);
             Ok(0)
         }
     }

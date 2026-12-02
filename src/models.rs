@@ -26,8 +26,9 @@ use serde_json::Value;
 use crate::align::{self, Tokens};
 use crate::audio::{self, Audio};
 use crate::ctc::LogProbs;
+use crate::pitch;
 use crate::run::{self, Aligner, Job};
-use crate::timing::Line;
+use crate::timing::{Line, Pitch};
 
 pub const SAMPLE_RATE: u32 = 16000;
 pub const CHUNK_SECONDS: usize = 30;
@@ -505,7 +506,12 @@ impl OnnxAligner {
 
 impl Aligner for OnnxAligner {
     fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String> {
+        Ok(self.align(job, separate)?.0)
+    }
+
+    fn align(&mut self, job: &Job, separate: bool) -> Result<(Vec<Line>, Option<Pitch>), String> {
         let samples = if separate { self.vocals(&job.audio)? } else { self.mixed(&job.audio)? };
+        let pitch = pitch::extract(&samples, SAMPLE_RATE);
         let characters = self.characters()?;
         let log_probs = characters.log_probs(&samples)?;
         let aligned = align::align_lines(
@@ -516,7 +522,7 @@ impl Aligner for OnnxAligner {
             characters.blank,
             characters.frame_seconds,
         );
-        Ok(run::timed_lines(&job.words, &aligned))
+        Ok((run::timed_lines(&job.words, &aligned), pitch))
     }
 }
 

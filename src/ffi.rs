@@ -139,8 +139,8 @@ pub fn time_song(request: &Map<String, Value>) -> Value {
     if options.dry_run {
         return json!({"outcome": "to time", "file": job.target});
     }
-    let lines = with_models(&options, |aligner| aligner.lines(&job, job.separate.unwrap_or(separate)));
-    let result = lines.and_then(|lines| run::write(&job, &lines, &model));
+    let aligned = with_models(&options, |aligner| aligner.align(&job, job.separate.unwrap_or(separate)));
+    let result = aligned.and_then(|(lines, pitch)| run::write_with_pitch(&job, &lines, pitch.as_ref(), &model));
     match result {
         Ok(message) => {
             let document = std::fs::read_to_string(&job.target)

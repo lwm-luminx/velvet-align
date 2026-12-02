@@ -216,6 +216,13 @@ pub struct Line {
     pub flag: Option<String>,
 }
 
+/// Vocal pitch contour in continuous MIDI semitones at `rate` frames per second (`None` for unvoiced frames).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pitch {
+    pub rate: f64,
+    pub frames: Vec<Option<f64>>,
+}
+
 struct Timed {
     length: usize,
     start: Option<f64>,
@@ -345,6 +352,17 @@ pub fn document<S: AsRef<str>>(
     lines: &[Line],
     model: &str,
 ) -> Value {
+    document_with_pitch(recording, works, lyric_lines, lines, None, model)
+}
+
+pub fn document_with_pitch<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    pitch: Option<&Pitch>,
+    model: &str,
+) -> Value {
     let mut out = Map::new();
     out.insert("format".into(), json!(FORMAT));
     out.insert("recording".into(), recording.to_json());
@@ -353,6 +371,9 @@ pub fn document<S: AsRef<str>>(
     out.insert("model".into(), json!(model));
     out.insert("createdAt".into(), json!(now_iso()));
     out.insert("lines".into(), serde_json::to_value(lines).unwrap());
+    if let Some(pitch) = pitch {
+        out.insert("pitch".into(), serde_json::to_value(pitch).unwrap());
+    }
     Value::Object(out)
 }
 
