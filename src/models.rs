@@ -43,48 +43,10 @@ pub fn models_folder(given: Option<&Path>) -> PathBuf {
     dirs::data_dir().unwrap_or_default().join("velvet-align").join("models")
 }
 
-/// Where ONNX Runtime's library is: `ORT_DYLIB_PATH`, beside this program (an app's Frameworks), Homebrew's.
-pub fn onnxruntime_candidates() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = vec![];
-    if let Some(p) = std::env::var_os("ORT_DYLIB_PATH") {
-        out.push(p.into());
-    }
-    let names: &[&str] = if cfg!(target_os = "macos") {
-        &["libonnxruntime.dylib"]
-    } else if cfg!(windows) {
-        &["onnxruntime.dll"]
-    } else {
-        &["libonnxruntime.so", "libonnxruntime.so.1"]
-    };
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        for name in names {
-            out.push(dir.join(name));
-            out.push(dir.join("../Frameworks").join(name));
-            out.push(dir.join("../lib").join(name));
-        }
-    }
-    for dir in ["/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"] {
-        for name in names {
-            out.push(Path::new(dir).join(name));
-        }
-    }
-    out
-}
-
 static RUNTIME: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
 
 fn runtime() -> Result<ort::environment::Environment, String> {
-    RUNTIME
-        .get_or_init(|| {
-            let path = onnxruntime_candidates().into_iter().find(|p| p.is_file()).ok_or_else(|| {
-                "No ONNX Runtime library: brew install onnxruntime, or set ORT_DYLIB_PATH".to_string()
-            })?;
-            let builder = ort::init_from(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            builder.with_name("velvet-align").build().map_err(|e| e.to_string())
-        })
-        .clone()
+    RUNTIME.get_or_init(|| ort::init().with_name("velvet-align").build().map_err(|e| e.to_string())).clone()
 }
 
 /// Core ML only when asked for (`device` "coreml") and only for wav2vec2: on an M3 it gave Demucs a silent vocal stem,
