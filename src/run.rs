@@ -109,6 +109,10 @@ impl Options {
 /// many songs.
 pub trait Aligner {
     fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String>;
+
+    fn align(&mut self, job: &Job, separate: bool) -> Result<(Vec<Line>, Option<timing::Pitch>), String> {
+        Ok((self.lines(job, separate)?, None))
+    }
 }
 
 /// Lines from aligned characters, with each line checked against the next line's time.
@@ -320,8 +324,18 @@ pub fn relabel(earlier: &Path, target: &Path, recording: &Recording) {
 
 /// Writes the timing file (and the TTML copy for the venue's own words); what to print.
 pub fn write(job: &Job, lines: &[Line], model: &str) -> Result<String, String> {
+    write_with_pitch(job, lines, None, model)
+}
+
+/// Writes the timing file with optional vocal pitch contour; what to print.
+pub fn write_with_pitch(
+    job: &Job,
+    lines: &[Line],
+    pitch: Option<&timing::Pitch>,
+    model: &str,
+) -> Result<String, String> {
     let model = job.separate.map(model_name).unwrap_or_else(|| model.to_string());
-    let document = timing::document(&job.recording, &job.works, &job.words.lines, lines, &model);
+    let document = timing::document_with_pitch(&job.recording, &job.works, &job.words.lines, lines, pitch, &model);
     std::fs::write(&job.target, timing::to_json_text(&document))
         .map_err(|e| format!("{}: {e}", job.target.display()))?;
     if job.words.venue_owned {
@@ -410,8 +424,8 @@ pub fn run_batch(
                 Prepared::Job(_) if session.options.dry_run => Ok("to time".into()),
                 Prepared::Job(job) => {
                     eprintln!("[{number}/{total}] {name}");
-                    let lines = aligner.lines(&job, job.separate.unwrap_or(separate))?;
-                    println!("{}", write(&job, &lines, &model)?);
+                    let (lines, pitch) = aligner.align(&job, job.separate.unwrap_or(separate))?;
+                    println!("{}", write_with_pitch(&job, &lines, pitch.as_ref(), &model)?);
                     library.update(&song.audio, &[("timed", json!(file_name_of(&job.target)))]);
                     Ok(TIMED.into())
                 }

@@ -20,6 +20,7 @@ pub mod lyrics;
 #[cfg(feature = "models")]
 pub mod models;
 pub mod musicbrainz;
+pub mod pitch;
 pub mod proxy;
 pub mod redo;
 pub mod run;
