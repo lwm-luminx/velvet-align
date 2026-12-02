@@ -543,8 +543,18 @@ impl OnnxAligner {
 
 impl Aligner for OnnxAligner {
     fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String> {
+        Ok(self.lines_with_melody(job, separate, false)?.0)
+    }
+
+    fn lines_with_melody(
+        &mut self,
+        job: &Job,
+        separate: bool,
+        melody: bool,
+    ) -> Result<(Vec<Line>, Option<crate::timing::MelodyKey>), String> {
         let samples = if separate { self.vocals(&job.audio)? } else { self.mixed(&job.audio)? };
         let characters = self.characters()?;
+        let frame_seconds = characters.frame_seconds;
         let log_probs = characters.log_probs(&samples)?;
         let aligned = align::align_lines(
             &job.words.lines,
@@ -552,9 +562,12 @@ impl Aligner for OnnxAligner {
             &log_probs,
             &*characters,
             characters.blank,
-            characters.frame_seconds,
+            frame_seconds,
         );
-        Ok(run::timed_lines(&job.words, &aligned))
+        let mut lines = run::timed_lines(&job.words, &aligned);
+        let melody_key =
+            if melody { crate::melody::annotate_lines(&mut lines, &samples, SAMPLE_RATE, frame_seconds) } else { None };
+        Ok((lines, melody_key))
     }
 }
 

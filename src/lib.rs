@@ -17,6 +17,7 @@ pub mod ffi;
 pub mod identity;
 pub mod library;
 pub mod lyrics;
+pub mod melody;
 #[cfg(feature = "models")]
 pub mod models;
 pub mod musicbrainz;

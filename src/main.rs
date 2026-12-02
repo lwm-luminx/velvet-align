@@ -108,6 +108,9 @@ struct Args {
     /// re-run even when this timing is cached
     #[arg(long)]
     force: bool,
+    /// experimental: estimate each syllable's pitch transposed to Key of C (from vocal stem)
+    #[arg(long)]
+    melody: bool,
 }
 
 impl Args {
@@ -125,6 +128,7 @@ impl Args {
             force: self.force,
             models: self.models.clone(),
             dry_run: self.dry_run,
+            melody: self.melody,
         }
     }
 
@@ -242,7 +246,7 @@ fn run_cli(args: &Args) -> Result<i32, String> {
         words: None,
     };
     let separate = !options.no_separate;
-    let model = run::model_name(separate);
+    let model = run::model_name_with_melody(separate, options.melody);
     let out = options.out();
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut session = Session::new(options.clone());
@@ -266,8 +270,9 @@ fn run_cli(args: &Args) -> Result<i32, String> {
         }
         Prepared::Job(job) => {
             let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
-            let lines = aligner.lines(&job, job.separate.unwrap_or(separate))?;
-            println!("{}", run::write(&job, &lines, &model)?);
+            let (lines, melody_key) =
+                aligner.lines_with_melody(&job, job.separate.unwrap_or(separate), options.melody)?;
+            println!("{}", run::write_with_melody(&job, &lines, &model, melody_key.as_ref())?);
             Ok(0)
         }
     }
