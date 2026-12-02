@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and attach assets to (e.g. v0.3.0)"
+        description: "Release tag to build and attach assets to (e.g. v0.3.1)"
         required: true
 
 permissions:
@@ -26,33 +26,25 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build macOS targets (arm64 + x86_64)
-        run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+      - name: Build macOS arm64 target
+        run: cargo build --release --target aarch64-apple-darwin
 
-      - name: Package universal binary and static library
+      - name: Package binary and static library
         run: |
           mkdir -p dist/bin dist/lib
-          lipo -create \
-            target/aarch64-apple-darwin/release/velvet-align \
-            target/x86_64-apple-darwin/release/velvet-align \
-            -output dist/bin/velvet-align
+          cp target/aarch64-apple-darwin/release/velvet-align dist/bin/velvet-align
           chmod +x dist/bin/velvet-align
 
-          lipo -create \
-            target/aarch64-apple-darwin/release/libvelvet_align.a \
-            target/x86_64-apple-darwin/release/libvelvet_align.a \
-            -output dist/lib/libvelvet_align.a
+          cp target/aarch64-apple-darwin/release/libvelvet_align.a dist/lib/libvelvet_align.a
           cp include/velvet_align.h dist/lib/velvet_align.h
 
-          tar -C dist/bin -czf velvet-align-macos-universal.tar.gz velvet-align
-          tar -C dist/lib -czf libvelvet_align-macos-universal.tar.gz libvelvet_align.a velvet_align.h
-          shasum -a 256 velvet-align-macos-universal.tar.gz libvelvet_align-macos-universal.tar.gz > checksums.sha256
+          tar -C dist/bin -czf velvet-align-macos-arm64.tar.gz velvet-align
+          tar -C dist/lib -czf libvelvet_align-macos-arm64.tar.gz libvelvet_align.a velvet_align.h
+          shasum -a 256 velvet-align-macos-arm64.tar.gz libvelvet_align-macos-arm64.tar.gz > checksums.sha256
 
       - name: Attach assets to GitHub Release
         env:
@@ -63,7 +55,7 @@ jobs:
             gh release create "$TAG" --title "$TAG" --generate-notes
           fi
           gh release upload "$TAG" \
-            velvet-align-macos-universal.tar.gz \
-            libvelvet_align-macos-universal.tar.gz \
+            velvet-align-macos-arm64.tar.gz \
+            libvelvet_align-macos-arm64.tar.gz \
             checksums.sha256 \
             --clobber
