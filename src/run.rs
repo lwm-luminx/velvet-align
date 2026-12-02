@@ -37,6 +37,10 @@ pub fn default_folder(name: &str) -> PathBuf {
 
 /// The model string the timing file records (and its cache key includes): changing the models makes a new file.
 pub fn model_name(separate: bool) -> String {
+    model_name_with_melody(separate, false)
+}
+
+pub fn model_name_with_melody(separate: bool, melody: bool) -> String {
     let mut parts = vec![format!("velvet-align/{}", env!("CARGO_PKG_VERSION"))];
     if separate {
         parts.push(SEPARATOR.into());
@@ -44,6 +48,9 @@ pub fn model_name(separate: bool) -> String {
     parts.push(ACOUSTIC_MODEL.into());
     if text::cmudict().is_some() {
         parts.push("cmudict".into());
+    }
+    if melody {
+        parts.push("key-c-yin".into());
     }
     parts.join(" ")
 }
@@ -97,6 +104,7 @@ pub struct Options {
     pub force: bool,
     pub models: Option<PathBuf>,
     pub dry_run: bool,
+    pub melody: bool,
 }
 
 impl Options {
@@ -105,6 +113,9 @@ impl Options {
     }
 }
 
+/// Timed lines paired with optional vocal pitch contour and melody key metadata.
+pub type Aligned = (Vec<Line>, Option<timing::Pitch>, Option<timing::MelodyKey>);
+
 /// The aligner: per-line timing for a job's words in its audio. The models live behind it, loaded once for however
 /// many songs.
 pub trait Aligner {
@@ -112,6 +123,12 @@ pub trait Aligner {
 
     fn align(&mut self, job: &Job, separate: bool) -> Result<(Vec<Line>, Option<timing::Pitch>), String> {
         Ok((self.lines(job, separate)?, None))
+    }
+
+    fn align_with_melody(&mut self, job: &Job, separate: bool, melody: bool) -> Result<Aligned, String> {
+        let _ = melody;
+        let (lines, pitch) = self.align(job, separate)?;
+        Ok((lines, pitch, None))
     }
 }
 
@@ -324,7 +341,7 @@ pub fn relabel(earlier: &Path, target: &Path, recording: &Recording) {
 
 /// Writes the timing file (and the TTML copy for the venue's own words); what to print.
 pub fn write(job: &Job, lines: &[Line], model: &str) -> Result<String, String> {
-    write_with_pitch(job, lines, None, model)
+    write_with_extras(job, lines, None, None, model)
 }
 
 /// Writes the timing file with optional vocal pitch contour; what to print.
@@ -334,8 +351,31 @@ pub fn write_with_pitch(
     pitch: Option<&timing::Pitch>,
     model: &str,
 ) -> Result<String, String> {
-    let model = job.separate.map(model_name).unwrap_or_else(|| model.to_string());
-    let document = timing::document_with_pitch(&job.recording, &job.works, &job.words.lines, lines, pitch, &model);
+    write_with_extras(job, lines, pitch, None, model)
+}
+
+/// Writes the timing file with optional experimental Key of C melody annotations; what to print.
+pub fn write_with_melody(
+    job: &Job,
+    lines: &[Line],
+    model: &str,
+    melody: Option<&timing::MelodyKey>,
+) -> Result<String, String> {
+    write_with_extras(job, lines, None, melody, model)
+}
+
+/// Writes the timing file with optional vocal pitch contour and melody annotations; what to print.
+pub fn write_with_extras(
+    job: &Job,
+    lines: &[Line],
+    pitch: Option<&timing::Pitch>,
+    melody: Option<&timing::MelodyKey>,
+    model: &str,
+) -> Result<String, String> {
+    let model =
+        job.separate.map(|sep| model_name_with_melody(sep, melody.is_some())).unwrap_or_else(|| model.to_string());
+    let document =
+        timing::document_with_extras(&job.recording, &job.works, &job.words.lines, lines, pitch, melody, &model);
     std::fs::write(&job.target, timing::to_json_text(&document))
         .map_err(|e| format!("{}: {e}", job.target.display()))?;
     if job.words.venue_owned {
@@ -351,8 +391,9 @@ pub fn write_with_pitch(
         (true, _) => "Timed again against the whole mix: ",
         _ => "",
     };
+    let key_note = melody.map(|m| format!(" [{} -> {}]", m.detected_key, m.target_key)).unwrap_or_default();
     Ok(format!(
-        "{redo}Timed {} lines{}: {}",
+        "{redo}Timed {} lines{key_note}{}: {}",
         lines.iter().filter(|l| !l.syllables.is_empty()).count(),
         if flagged > 0 { format!(", {flagged} flagged to check") } else { String::new() },
         job.target.display()
@@ -390,7 +431,8 @@ pub fn run_batch(
         batch::write_missing(path, &missing)?;
     }
     let separate = !session.options.no_separate;
-    let model = model_name(separate);
+    let melody = session.options.melody;
+    let model = model_name_with_melody(separate, melody);
     let out = session.options.out();
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut library = Library::open(&out);
@@ -424,8 +466,9 @@ pub fn run_batch(
                 Prepared::Job(_) if session.options.dry_run => Ok("to time".into()),
                 Prepared::Job(job) => {
                     eprintln!("[{number}/{total}] {name}");
-                    let (lines, pitch) = aligner.align(&job, job.separate.unwrap_or(separate))?;
-                    println!("{}", write_with_pitch(&job, &lines, pitch.as_ref(), &model)?);
+                    let (lines, pitch, melody_key) =
+                        aligner.align_with_melody(&job, job.separate.unwrap_or(separate), melody)?;
+                    println!("{}", write_with_extras(&job, &lines, pitch.as_ref(), melody_key.as_ref(), &model)?);
                     library.update(&song.audio, &[("timed", json!(file_name_of(&job.target)))]);
                     Ok(TIMED.into())
                 }

@@ -67,7 +67,7 @@ pub fn pending(jobs: &Path) -> Vec<Map<String, Value>> {
             continue;
         }
         let Some(mut job) = read(&path) else { continue };
-        if !job.get("folder").and_then(Value::as_str).is_some_and(|f| !f.is_empty()) {
+        if job.get("folder").and_then(Value::as_str).is_none_or(|f| f.is_empty()) {
             continue;
         }
         let stem = name.trim_end_matches(".json").to_string();

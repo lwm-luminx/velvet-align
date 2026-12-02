@@ -204,6 +204,18 @@ pub struct Syllable {
     pub start: f64,
     pub end: f64,
     pub confidence: f64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub midi: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MelodyKey {
+    pub detected_key: String,
+    pub transpose_semitones: i32,
+    pub target_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -278,7 +290,14 @@ pub fn syllable_line(
         .iter()
         .map(|t| {
             let start = round3(t.start.unwrap());
-            Syllable { length: t.length, start, end: round3(start.max(t.end.unwrap())), confidence: t.confidence }
+            Syllable {
+                length: t.length,
+                start,
+                end: round3(start.max(t.end.unwrap())),
+                confidence: t.confidence,
+                note: None,
+                midi: None,
+            }
         })
         .collect();
     let mean = syllables.iter().map(|s| s.confidence).sum::<f64>() / syllables.len() as f64;
@@ -352,7 +371,7 @@ pub fn document<S: AsRef<str>>(
     lines: &[Line],
     model: &str,
 ) -> Value {
-    document_with_pitch(recording, works, lyric_lines, lines, None, model)
+    document_with_extras(recording, works, lyric_lines, lines, None, None, model)
 }
 
 pub fn document_with_pitch<S: AsRef<str>>(
@@ -363,6 +382,29 @@ pub fn document_with_pitch<S: AsRef<str>>(
     pitch: Option<&Pitch>,
     model: &str,
 ) -> Value {
+    document_with_extras(recording, works, lyric_lines, lines, pitch, None, model)
+}
+
+pub fn document_with_melody<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    model: &str,
+    melody: Option<&MelodyKey>,
+) -> Value {
+    document_with_extras(recording, works, lyric_lines, lines, None, melody, model)
+}
+
+pub fn document_with_extras<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    pitch: Option<&Pitch>,
+    melody: Option<&MelodyKey>,
+    model: &str,
+) -> Value {
     let mut out = Map::new();
     out.insert("format".into(), json!(FORMAT));
     out.insert("recording".into(), recording.to_json());
@@ -370,6 +412,9 @@ pub fn document_with_pitch<S: AsRef<str>>(
     out.insert("lyricVersion".into(), json!(text::lyric_version(lyric_lines)));
     out.insert("model".into(), json!(model));
     out.insert("createdAt".into(), json!(now_iso()));
+    if let Some(m) = melody {
+        out.insert("melody".into(), serde_json::to_value(m).unwrap());
+    }
     out.insert("lines".into(), serde_json::to_value(lines).unwrap());
     if let Some(pitch) = pitch {
         out.insert("pitch".into(), serde_json::to_value(pitch).unwrap());

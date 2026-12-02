@@ -66,6 +66,7 @@ pub fn options(request: &Map<String, Value>) -> Options {
         force: flag(request, "force").unwrap_or(false),
         models: string(request, "models").map(PathBuf::from),
         dry_run: flag(request, "dryRun").unwrap_or(false),
+        melody: flag(request, "melody").unwrap_or(false),
     }
 }
 

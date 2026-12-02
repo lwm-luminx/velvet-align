@@ -44,10 +44,7 @@ pub fn extract(samples: &[f32], sample_rate: u32) -> Option<Pitch> {
     if smoothed.iter().all(Option::is_none) {
         return None;
     }
-    let frames = smoothed
-        .into_iter()
-        .map(|v| v.map(|m| (m * 100.0).round() / 100.0))
-        .collect();
+    let frames = smoothed.into_iter().map(|v| v.map(|m| (m * 100.0).round() / 100.0)).collect();
     Some(Pitch { rate: FRAME_RATE, frames })
 }
 
