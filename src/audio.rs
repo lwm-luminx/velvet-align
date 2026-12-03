@@ -13,7 +13,7 @@ pub struct Audio {
 
 impl Audio {
     pub fn mono(&self) -> Vec<f32> {
-        let n = self.channels.first().map_or(0, Vec::len);
+        let n = self.channels.iter().map(Vec::len).min().unwrap_or(0);
         let count = self.channels.len().max(1) as f32;
         (0..n).map(|i| self.channels.iter().map(|c| c[i]).sum::<f32>() / count).collect()
     }
@@ -88,7 +88,10 @@ fn gcd(a: u64, b: u64) -> u64 {
 /// torchaudio.functional.resample with its defaults: `lowpass_filter_width=6`, `rolloff=0.99`,
 /// `resampling_method="sinc_interp_hann"`.
 pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == to || input.is_empty() {
+    if from == 0 || to == 0 || input.is_empty() {
+        return Vec::new();
+    }
+    if from == to {
         return input.to_vec();
     }
     let g = gcd(from as u64, to as u64);
@@ -145,5 +148,105 @@ mod tests {
             let expected = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 16000.0).sin();
             assert!((value - expected).abs() < 0.01, "{i}: {value} vs {expected}");
         }
+    }
+
+    #[test]
+    fn resampling_handles_zero_rates_empty_identity_and_upsampling() {
+        assert!(resample(&[1.0, -1.0], 0, 16000).is_empty());
+        assert!(resample(&[1.0, -1.0], 44100, 0).is_empty());
+        assert!(resample(&[1.0, -1.0], 0, 0).is_empty());
+        assert!(resample(&[], 44100, 16000).is_empty());
+        assert!(resample(&[], 16000, 16000).is_empty());
+        assert_eq!(resample(&[0.25, -0.5, 0.75], 16000, 16000), [0.25, -0.5, 0.75]);
+
+        let from = 16000;
+        let to = 44100;
+        let tone: Vec<f32> =
+            (0..from).map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / from as f32).sin()).collect();
+        let up = resample(&tone, from, to);
+        assert_eq!(up.len(), to as usize);
+        for (i, value) in up.iter().enumerate().take(40000).skip(4000) {
+            let expected = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / to as f32).sin();
+            assert!((value - expected).abs() < 0.01, "{i}: {value} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn mono_averages_channels_and_trims_uneven_lengths() {
+        assert!(Audio { channels: vec![], rate: 16000 }.mono().is_empty());
+        assert_eq!(Audio { channels: vec![vec![0.25, -0.5]], rate: 16000 }.mono(), [0.25, -0.5]);
+        assert_eq!(Audio { channels: vec![vec![1.0, -1.0], vec![0.0, 0.5]], rate: 44100 }.mono(), [0.5, -0.25]);
+        assert_eq!(
+            Audio { channels: vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0], vec![7.0, 8.0]], rate: 48000 }
+                .mono(),
+            [4.0, 5.0]
+        );
+        assert_eq!(Audio { channels: vec![vec![1.0, 2.0, 99.0], vec![3.0, 4.0]], rate: 44100 }.mono(), [2.0, 3.0]);
+    }
+
+    #[cfg(feature = "models")]
+    fn pcm16_wav(rate: u32, channels: &[&[i16]]) -> Vec<u8> {
+        let ch_count = channels.len() as u16;
+        let frames = channels.first().map_or(0, |c| c.len());
+        let block_align = ch_count * 2;
+        let byte_rate = rate * block_align as u32;
+        let data_len = (frames * block_align as usize) as u32;
+        let mut out = Vec::with_capacity(44 + data_len as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&ch_count.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..frames {
+            for c in channels {
+                out.extend_from_slice(&c[i].to_le_bytes());
+            }
+        }
+        out
+    }
+
+    #[cfg(feature = "models")]
+    #[test]
+    fn load_decodes_mono_and_stereo_wav_and_rejects_empty_corrupt_or_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let mono_path = dir.path().join("mono.wav");
+        std::fs::write(&mono_path, pcm16_wav(16000, &[&[0, 16384, -16384]])).unwrap();
+        let mono = load(&mono_path).unwrap();
+        assert_eq!(mono.rate, 16000);
+        assert_eq!(mono.channels.len(), 1);
+        for (got, want) in mono.channels[0].iter().zip([0.0f32, 0.5, -0.5]) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
+
+        let stereo_path = dir.path().join("stereo.wav");
+        std::fs::write(&stereo_path, pcm16_wav(44100, &[&[8192, -8192], &[-16384, 16384]])).unwrap();
+        let stereo = load(&stereo_path).unwrap();
+        assert_eq!(stereo.rate, 44100);
+        assert_eq!(stereo.channels.len(), 2);
+        for (got, want) in stereo.channels[0].iter().zip([0.25f32, -0.25]) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
+        for (got, want) in stereo.channels[1].iter().zip([-0.5f32, 0.5]) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
+
+        let empty_path = dir.path().join("empty.wav");
+        std::fs::write(&empty_path, pcm16_wav(16000, &[&[]])).unwrap();
+        let empty_err = load(&empty_path).err().unwrap();
+        assert!(empty_err.contains("no audio"), "{empty_err}");
+
+        let corrupt_path = dir.path().join("corrupt.wav");
+        std::fs::write(&corrupt_path, b"not a valid audio container").unwrap();
+        assert!(load(&corrupt_path).is_err());
+
+        assert!(load(&dir.path().join("missing.wav")).is_err());
     }
 }

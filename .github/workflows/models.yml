@@ -21,6 +21,10 @@ jobs:
         with:
           path: models
           key: onnx-${{ hashFiles('archive/python/export_onnx.py') }}
+      - uses: actions/cache@v4
+        with:
+          path: models-pinned
+          key: onnx-pinned-${{ hashFiles('src/download.rs') }}
       - run: brew install onnxruntime chromaprint
       - name: Export the models
         run: |
@@ -29,8 +33,16 @@ jobs:
             python archive/python/export_onnx.py models
           fi
       - run: cargo run --example fetch_public_domain
-      - run: cargo test --release --test public_domain_models -- --nocapture
+      - name: Test exported STFT models
+        run: cargo test --release --test public_domain_models -- --nocapture
         env:
           VELVET_ALIGN_MODELS: "1"
+          VELVET_ALIGN_NO_DOWNLOAD: "1"
           VELVET_ALIGN_MODELS_DIR: ${{ github.workspace }}/models
+          ORT_DYLIB_PATH: /opt/homebrew/lib/libonnxruntime.dylib
+      - name: Test pinned Hugging Face models
+        run: cargo test --release --test public_domain_models -- --nocapture
+        env:
+          VELVET_ALIGN_MODELS: "1"
+          VELVET_ALIGN_MODELS_DIR: ${{ github.workspace }}/models-pinned
           ORT_DYLIB_PATH: /opt/homebrew/lib/libonnxruntime.dylib

@@ -19,6 +19,11 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 name = "velvet-align"
 path = "src/main.rs"
 
+[[example]]
+name = "model_pipeline"
+path = "examples/model_pipeline.rs"
+required-features = ["models"]
+
 [features]
 default = ["models"]
 # The models (ONNX Runtime, loaded at run time from libonnxruntime.dylib) and audio decoding.

@@ -35,6 +35,7 @@ pub type Transport = Box<dyn FnMut(&str) -> Result<Option<Value>, String> + Send
 pub struct Client {
     pub server: String,
     interval: Duration,
+    backoff_unit: Duration,
     last: Option<Instant>,
     transport: Option<Transport>,
 }
@@ -43,7 +44,7 @@ impl Client {
     pub fn new(server: Option<&str>) -> Client {
         let server = server.unwrap_or(SERVER).trim_end_matches('/').to_string();
         let interval = if server == SERVER { INTERVAL } else { Duration::ZERO };
-        Client { server, interval, last: None, transport: None }
+        Client { server, interval, backoff_unit: Duration::from_secs(1), last: None, transport: None }
     }
 
     /// A client whose requests (full URLs) are answered by `transport`, with no waiting: for tests.
@@ -98,7 +99,7 @@ impl Client {
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs(BACKOFF[attempt]));
+            std::thread::sleep(self.backoff_unit * BACKOFF[attempt] as u32);
         }
         Ok(None)
     }
@@ -286,4 +287,93 @@ pub fn identify(recording: &mut Recording, client: &mut Client) -> Result<Option
         }
     }
     Ok(Some((method.to_string(), works(&found))))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn serve_sequence(responses: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/ws/2", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                requests.push(head);
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    404 => "Not Found",
+                    429 => "Too Many Requests",
+                    503 => "Service Unavailable",
+                    _ => "Status",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            requests
+        });
+        (base, handle)
+    }
+
+    #[test]
+    fn http_get_handles_200_404_400_and_retries_429_and_503() {
+        let (base, handle) = serve_sequence(vec![
+            (200, r#"{"id":"abc"}"#),
+            (404, r#"{"error":"Not Found"}"#),
+            (400, r#"{"error":"Bad Request"}"#),
+            (429, r#"{"error":"Rate limit"}"#),
+            (503, r#"{"error":"Busy"}"#),
+            (200, r#"{"id":"recovered"}"#),
+        ]);
+        let mut client = Client::new(Some(&base));
+        client.backoff_unit = Duration::from_millis(1);
+
+        assert_eq!(client.get("recording/abc", &[]).unwrap(), Some(json!({"id": "abc"})));
+        assert_eq!(client.get("recording/missing", &[]).unwrap(), None);
+        let bad = client.get("recording/bad", &[]).unwrap_err();
+        assert!(bad.starts_with("HTTP 400 from "), "{bad}");
+        assert_eq!(client.get("recording/retry", &[]).unwrap(), Some(json!({"id": "recovered"})));
+
+        let requests = handle.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        let first_lower = requests[0].to_ascii_lowercase();
+        assert!(first_lower.contains(&format!("user-agent: {}", USER_AGENT.to_ascii_lowercase())));
+        assert!(first_lower.contains("accept: application/json"));
+    }
+
+    #[test]
+    fn http_get_gives_up_after_exhausting_503_retries_and_wait_rate_limits() {
+        let (base, handle) = serve_sequence(vec![(503, "{}"); BACKOFF.len() + 1]);
+        let mut client = Client::new(Some(&base));
+        client.backoff_unit = Duration::from_millis(1);
+        let err = client.get("recording/down", &[]).unwrap_err();
+        assert!(err.starts_with("HTTP 503 from "), "{err}");
+        assert_eq!(handle.join().unwrap().len(), BACKOFF.len() + 1);
+
+        client.interval = Duration::from_millis(35);
+        client.last = None;
+        let start = Instant::now();
+        client.wait();
+        client.wait();
+        assert!(start.elapsed() >= Duration::from_millis(30));
+    }
 }

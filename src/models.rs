@@ -203,6 +203,9 @@ pub struct Spectrogram {
 
 /// Reflect padding (numpy/torch "reflect"), for a signal longer than the pads.
 fn reflect_pad(x: &[f32], left: usize, right: usize) -> Vec<f32> {
+    if x.is_empty() {
+        return vec![0.0; left + right];
+    }
     let n = x.len() as isize;
     let at = |mut i: isize| -> f32 {
         if n == 1 {
@@ -220,6 +223,9 @@ fn reflect_pad(x: &[f32], left: usize, right: usize) -> Vec<f32> {
 
 /// Demucs's `pad1d`: reflect padding that zero-pads first when the signal is shorter than the pad.
 fn pad1d_reflect(x: &[f32], left: usize, right: usize) -> Vec<f32> {
+    if x.is_empty() {
+        return vec![0.0; left + right];
+    }
     let length = x.len();
     let max_pad = left.max(right);
     if length <= max_pad {
@@ -560,11 +566,33 @@ impl Aligner for OnnxAligner {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::lyrics::Lyrics;
+    use crate::timing::Recording;
 
     #[test]
     fn reflect_padding_matches_numpy() {
         assert_eq!(reflect_pad(&[1.0, 2.0, 3.0, 4.0], 2, 3), [3.0, 2.0, 1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0]);
+        assert!(reflect_pad(&[], 0, 0).is_empty());
+        assert_eq!(reflect_pad(&[], 2, 3), [0.0; 5]);
+        assert_eq!(reflect_pad(&[7.0], 2, 1), [7.0, 7.0, 7.0, 7.0]);
+    }
+
+    #[test]
+    fn pad1d_reflect_handles_empty_short_exact_and_asymmetric_pads() {
+        assert!(pad1d_reflect(&[], 0, 0).is_empty());
+        assert_eq!(pad1d_reflect(&[], 4, 0), [0.0; 4]);
+        assert_eq!(pad1d_reflect(&[], 2, 3), [0.0; 5]);
+        // len == 1 (< max_pad): zero-pads to length 4 first, then reflects.
+        assert_eq!(pad1d_reflect(&[5.0], 3, 2), [0.0, 5.0, 0.0, 5.0, 0.0, 0.0]);
+        // len < max_pad, right > left.
+        assert_eq!(pad1d_reflect(&[1.0, 2.0], 1, 4), [2.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
+        // len == max_pad, left > right.
+        assert_eq!(pad1d_reflect(&[1.0, 2.0, 3.0], 3, 1), [0.0, 3.0, 2.0, 1.0, 2.0, 3.0, 0.0]);
+        // len > max_pad falls straight through to reflect_pad.
+        assert_eq!(pad1d_reflect(&[1.0, 2.0, 3.0, 4.0], 2, 3), reflect_pad(&[1.0, 2.0, 3.0, 4.0], 2, 3));
     }
 
     #[test]
@@ -578,5 +606,351 @@ mod tests {
         // waveform branch covers them), so the round trip is exact only away from the ends.
         let error = x.iter().zip(&back).skip(64).take(1000 - 128).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(error < 1e-4, "{error}");
+    }
+
+    // Minimal proto3 encoder for synthetic ONNX ModelProto (IR v8, opset 17) fixtures with zero external deps.
+    mod onnx_proto {
+        #[derive(Clone, Copy)]
+        pub enum Dim {
+            Val(i64),
+            Param(&'static str),
+        }
+
+        fn varint(mut v: u64, out: &mut Vec<u8>) {
+            while v >= 0x80 {
+                out.push((v as u8) | 0x80);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+
+        fn field_varint(field: u32, v: u64, out: &mut Vec<u8>) {
+            varint((field as u64) << 3, out);
+            varint(v, out);
+        }
+
+        fn field_bytes(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
+            varint(((field as u64) << 3) | 2, out);
+            varint(bytes.len() as u64, out);
+            out.extend_from_slice(bytes);
+        }
+
+        fn field_str(field: u32, s: &str, out: &mut Vec<u8>) {
+            field_bytes(field, s.as_bytes(), out);
+        }
+
+        pub fn value_info_f32(name: &str, dims: &[Dim]) -> Vec<u8> {
+            let mut shape = Vec::new();
+            for d in dims {
+                let mut dim = Vec::new();
+                match *d {
+                    Dim::Val(n) => field_varint(1, n as u64, &mut dim),
+                    Dim::Param(s) => field_str(2, s, &mut dim),
+                }
+                field_bytes(1, &dim, &mut shape);
+            }
+            let mut tensor_type = Vec::new();
+            field_varint(1, 1, &mut tensor_type); // FLOAT = 1
+            field_bytes(2, &shape, &mut tensor_type);
+            let mut type_proto = Vec::new();
+            field_bytes(1, &tensor_type, &mut type_proto);
+            let mut vi = Vec::new();
+            field_str(1, name, &mut vi);
+            field_bytes(2, &type_proto, &mut vi);
+            vi
+        }
+
+        pub fn tensor_f32(name: &str, dims: &[i64], values: &[f32]) -> Vec<u8> {
+            let mut t = Vec::new();
+            for &d in dims {
+                field_varint(1, d as u64, &mut t);
+            }
+            field_varint(2, 1, &mut t); // FLOAT = 1
+            field_str(8, name, &mut t);
+            let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            field_bytes(9, &raw, &mut t);
+            t
+        }
+
+        pub fn tensor_i64(name: &str, dims: &[i64], values: &[i64]) -> Vec<u8> {
+            let mut t = Vec::new();
+            for &d in dims {
+                field_varint(1, d as u64, &mut t);
+            }
+            field_varint(2, 7, &mut t); // INT64 = 7
+            field_str(8, name, &mut t);
+            let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            field_bytes(9, &raw, &mut t);
+            t
+        }
+
+        pub fn attr_ints(name: &str, ints: &[i64]) -> Vec<u8> {
+            let mut a = Vec::new();
+            field_str(1, name, &mut a);
+            for &v in ints {
+                field_varint(8, v as u64, &mut a);
+            }
+            field_varint(20, 7, &mut a); // INTS = 7
+            a
+        }
+
+        pub fn node(op_type: &str, inputs: &[&str], outputs: &[&str], attrs: &[Vec<u8>]) -> Vec<u8> {
+            let mut n = Vec::new();
+            for i in inputs {
+                field_str(1, i, &mut n);
+            }
+            for o in outputs {
+                field_str(2, o, &mut n);
+            }
+            field_str(4, op_type, &mut n);
+            for a in attrs {
+                field_bytes(5, a, &mut n);
+            }
+            n
+        }
+
+        pub fn model(inputs: &[Vec<u8>], outputs: &[Vec<u8>], initializers: &[Vec<u8>], nodes: &[Vec<u8>]) -> Vec<u8> {
+            let mut g = Vec::new();
+            for n in nodes {
+                field_bytes(1, n, &mut g);
+            }
+            field_str(2, "synthetic", &mut g);
+            for init in initializers {
+                field_bytes(5, init, &mut g);
+            }
+            for i in inputs {
+                field_bytes(11, i, &mut g);
+            }
+            for o in outputs {
+                field_bytes(12, o, &mut g);
+            }
+            let mut opset = Vec::new();
+            field_str(1, "", &mut opset);
+            field_varint(2, 17, &mut opset);
+            let mut m = Vec::new();
+            field_varint(1, 8, &mut m); // IR v8
+            field_bytes(7, &g, &mut m);
+            field_bytes(8, &opset, &mut m);
+            m
+        }
+    }
+
+    fn write_synthetic_wav2vec2(folder: &Path) {
+        use onnx_proto::*;
+        // Vocabulary of 4: 0="<pad>", 1="|", 2="A", 3="B".
+        // 1D Conv with kernel=320, stride=320 maps 16 kHz samples to 50 fps frames.
+        // Filter 2 ("A") correlates with alternating +1/-1; bias 0 ("<pad>") wins on quiet/smooth audio.
+        let mut weights = vec![0.0f32; 4 * 320];
+        for k in 0..320 {
+            weights[2 * 320 + k] = if k % 2 == 0 { 0.05 } else { -0.05 };
+        }
+        let bias = [2.0f32, -3.0, 0.0, -3.0];
+        let bytes = model(
+            &[value_info_f32("input_values", &[Dim::Val(1), Dim::Param("samples")])],
+            &[value_info_f32("logits", &[Dim::Val(1), Dim::Param("frames"), Dim::Val(4)])],
+            &[tensor_i64("axes", &[1], &[1]), tensor_f32("w", &[4, 1, 320], &weights), tensor_f32("b", &[4], &bias)],
+            &[
+                node("Unsqueeze", &["input_values", "axes"], &["u"], &[]),
+                node("Conv", &["u", "w", "b"], &["conv"], &[attr_ints("strides", &[320])]),
+                node("Transpose", &["conv"], &["logits"], &[attr_ints("perm", &[0, 2, 1])]),
+            ],
+        );
+        std::fs::write(folder.join("wav2vec2.onnx"), bytes).unwrap();
+        let meta = json!({
+            "model": "synthetic-test",
+            "vocabulary": {"<pad>": 0, "|": 1, "A": 2, "B": 3},
+            "sample_rate": 16000,
+            "frame_seconds": 0.02,
+            "normalize": true,
+        });
+        std::fs::write(folder.join("wav2vec2.json"), meta.to_string()).unwrap();
+    }
+
+    fn write_synthetic_waveform_demucs(folder: &Path, segment_length: usize, sample_rate: u32) {
+        use onnx_proto::*;
+        let l = segment_length as i64;
+        // Scales mix [1, 2, L] into stems [1, 4, 2, L] with weights [0.1, 0.2, 0.3, 1.0] (vocals = 1.0 * mix).
+        let bytes = model(
+            &[value_info_f32("mix", &[Dim::Val(1), Dim::Val(2), Dim::Val(l)])],
+            &[value_info_f32("stems", &[Dim::Val(1), Dim::Val(4), Dim::Val(2), Dim::Val(l)])],
+            &[tensor_i64("axes", &[1], &[1]), tensor_f32("scales", &[1, 4, 1, 1], &[0.1, 0.2, 0.3, 1.0])],
+            &[node("Unsqueeze", &["mix", "axes"], &["u"], &[]), node("Mul", &["u", "scales"], &["stems"], &[])],
+        );
+        std::fs::write(folder.join("htdemucs.onnx"), bytes).unwrap();
+        let meta = json!({
+            "model": "synthetic-test",
+            "graph": "waveform",
+            "sample_rate": sample_rate,
+            "segment_length": segment_length,
+            "sources": ["drums", "bass", "other", "vocals"],
+            "input": "mix",
+            "output": "stems",
+        });
+        std::fs::write(folder.join("htdemucs.json"), meta.to_string()).unwrap();
+    }
+
+    fn write_synthetic_stft_demucs(folder: &Path, segment_length: usize, nfft: usize, hop: usize, sample_rate: u32) {
+        use onnx_proto::*;
+        let l = segment_length as i64;
+        let freqs = (nfft / 2) as i64;
+        let frames = segment_length.div_ceil(hop) as i64;
+        // Passes mag [1, 4, F, T] straight into source 3 ("vocals") of spec [1, 4, 4, F, T], with wave = 0.
+        let bytes = model(
+            &[
+                value_info_f32("mix", &[Dim::Val(1), Dim::Val(2), Dim::Val(l)]),
+                value_info_f32("mag", &[Dim::Val(1), Dim::Val(4), Dim::Val(freqs), Dim::Val(frames)]),
+            ],
+            &[
+                value_info_f32("spec", &[Dim::Val(1), Dim::Val(4), Dim::Val(4), Dim::Val(freqs), Dim::Val(frames)]),
+                value_info_f32("wave", &[Dim::Val(1), Dim::Val(4), Dim::Val(2), Dim::Val(l)]),
+            ],
+            &[
+                tensor_i64("axes", &[1], &[1]),
+                tensor_f32("spec_scales", &[1, 4, 1, 1, 1], &[0.0, 0.0, 0.0, 1.0]),
+                tensor_f32("wave_scales", &[1, 4, 1, 1], &[0.0, 0.0, 0.0, 0.0]),
+            ],
+            &[
+                node("Unsqueeze", &["mag", "axes"], &["u_mag"], &[]),
+                node("Mul", &["u_mag", "spec_scales"], &["spec"], &[]),
+                node("Unsqueeze", &["mix", "axes"], &["u_mix"], &[]),
+                node("Mul", &["u_mix", "wave_scales"], &["wave"], &[]),
+            ],
+        );
+        std::fs::write(folder.join("htdemucs.onnx"), bytes).unwrap();
+        let meta = json!({
+            "model": "synthetic-test",
+            "sample_rate": sample_rate,
+            "segment_length": segment_length,
+            "nfft": nfft,
+            "hop": hop,
+            "sources": ["drums", "bass", "other", "vocals"],
+        });
+        std::fs::write(folder.join("htdemucs.json"), meta.to_string()).unwrap();
+    }
+
+    #[test]
+    fn synthetic_characters_log_probs_normalizes_chunks_and_drops_short_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        write_synthetic_wav2vec2(dir.path());
+        let mut chars = Characters::load(dir.path(), "cpu").unwrap();
+        assert_eq!(chars.token(' '), Some(1));
+        assert_eq!(chars.token('a'), Some(2));
+        assert_eq!(chars.token('B'), Some(3));
+        assert_eq!(chars.token('9'), None);
+
+        // Short inputs (< 0.1s = 1600 samples) are dropped cleanly.
+        assert_eq!(chars.log_probs(&[]).unwrap().frames, 0);
+        assert_eq!(chars.log_probs(&[0.25; 1599]).unwrap().frames, 0);
+
+        // 30s chunk + 1000-sample (< 0.1s) tail: second chunk dropped -> 480_000 / 320 = 1500 frames.
+        let step = CHUNK_SECONDS * SAMPLE_RATE as usize;
+        let mut samples = vec![0.0f32; step + 1000];
+        for (i, s) in samples.iter_mut().enumerate() {
+            // Burst of alternating +1/-1 in frames 10..15 (samples 3200..4800), gentle ramp elsewhere.
+            *s =
+                if (3200..4800).contains(&i) { if i % 2 == 0 { 1.0 } else { -1.0 } } else { ((i % 97) as f32) * 0.001 };
+        }
+        let lp = chars.log_probs(&samples).unwrap();
+        assert_eq!(lp.frames, 1500);
+        assert_eq!(lp.vocabulary, 4);
+        for f in 0..10 {
+            let sum: f32 = (0..4).map(|t| lp.at(f, t).exp()).sum();
+            assert!((sum - 1.0).abs() < 1e-5, "frame {f} sum {sum}");
+            assert!(lp.at(f, 0) > lp.at(f, 2), "silent frame {f} should prefer <pad>");
+        }
+        for f in 10..15 {
+            assert!(lp.at(f, 2) > lp.at(f, 0), "burst frame {f} should prefer 'A'");
+        }
+
+        // 30s chunk + 3200-sample (0.2s >= 0.1s) second chunk -> 1500 + 10 = 1510 frames.
+        samples.resize(step + 3200, 0.1);
+        assert_eq!(chars.log_probs(&samples).unwrap().frames, 1510);
+    }
+
+    #[test]
+    fn synthetic_demucs_waveform_crossfades_overlapping_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        write_synthetic_waveform_demucs(dir.path(), 200, 44100);
+        let mut demucs = Demucs::load(dir.path(), "cpu").unwrap();
+        assert!(demucs.spectrogram.is_none());
+
+        // 530 samples spans 4 overlapping 200-sample segments (stride = 150), exercising triangle crossfading.
+        let left: Vec<f32> = (0..530).map(|i| ((i as f32) * 0.05).sin()).collect();
+        let right: Vec<f32> = (0..530).map(|i| ((i as f32) * 0.09).cos()).collect();
+        let mix = [left.clone(), right.clone()];
+
+        let vocals = demucs.separate(&mix, "vocals").unwrap();
+        for i in 0..530 {
+            assert!((vocals[0][i] - left[i]).abs() < 1e-5, "L[{i}]: {} vs {}", vocals[0][i], left[i]);
+            assert!((vocals[1][i] - right[i]).abs() < 1e-5, "R[{i}]: {} vs {}", vocals[1][i], right[i]);
+        }
+
+        let drums = demucs.separate(&mix, "drums").unwrap();
+        for i in 0..530 {
+            assert!((drums[0][i] - 0.1 * left[i]).abs() < 1e-5);
+        }
+        assert!(demucs.separate(&mix, "kazoo").is_err());
+    }
+
+    #[test]
+    fn synthetic_demucs_spectrogram_round_trips_stft_and_istft_and_onnx_aligner_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        write_synthetic_stft_demucs(dir.path(), 512, 64, 16, 16000);
+        write_synthetic_wav2vec2(dir.path());
+
+        let mut demucs = Demucs::load(dir.path(), "cpu").unwrap();
+        assert!(demucs.spectrogram.is_some());
+        let left: Vec<f32> = (0..900).map(|i| ((i as f32) * 0.07).sin()).collect();
+        let right: Vec<f32> = (0..900).map(|i| 0.5 * ((i as f32) * 0.11).cos()).collect();
+        let vocals = demucs.separate(&[left.clone(), right.clone()], "vocals").unwrap();
+        assert_eq!(vocals[0].len(), 900);
+        // Away from the segment boundaries where the 2-hop outer spectrogram frames fade without a wave branch.
+        for i in 80..350 {
+            assert!((vocals[0][i] - left[i]).abs() < 1e-3, "L[{i}]: {} vs {}", vocals[0][i], left[i]);
+            assert!((vocals[1][i] - right[i]).abs() < 1e-3, "R[{i}]: {} vs {}", vocals[1][i], right[i]);
+        }
+
+        // Write a 1-second 16 kHz mono WAV with an alternating +1/-1 burst ("A") and run OnnxAligner end to end.
+        let wav_path = dir.path().join("song.wav");
+        let pcm: Vec<i16> = (0..16000)
+            .map(|i| {
+                if (3200..5120).contains(&i) { if i % 2 == 0 { 20000 } else { -20000 } } else { ((i % 31) as i16) * 10 }
+            })
+            .collect();
+        let data_len = (pcm.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());
+        wav.extend_from_slice(&32000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for s in pcm {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&wav_path, wav).unwrap();
+
+        let job = Job {
+            recording: Recording::titled("Synthetic"),
+            works: vec![],
+            words: Lyrics::plain(vec!["A".into()], true, "venue-text"),
+            target: dir.path().join("out.json"),
+            audio: wav_path,
+            separate: None,
+            redo: None,
+        };
+        let mut aligner = OnnxAligner::new(Some(dir.path()), "cpu");
+        let sep_lines = aligner.lines(&job, true).unwrap();
+        let mix_lines = aligner.lines(&job, false).unwrap();
+        assert_eq!(sep_lines.len(), 1);
+        assert_eq!(mix_lines.len(), 1);
+        assert_eq!(mix_lines[0].syllables.len(), 1);
+        assert!((mix_lines[0].start - 0.2).abs() < 0.05, "start={}", mix_lines[0].start);
     }
 }

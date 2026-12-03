@@ -49,9 +49,22 @@ pub struct TokenSpan {
 /// Aligns `tokens` to `log_probs`. Each token takes one or more frames in order, with blanks between; a repeated
 /// token needs a blank between its two. None when the audio is too short for the transcript.
 pub fn align(log_probs: &LogProbs, tokens: &[usize], blank: usize) -> Option<Vec<TokenSpan>> {
+    if log_probs.vocabulary == 0 || blank >= log_probs.vocabulary {
+        return None;
+    }
+    if tokens.iter().any(|&t| t >= log_probs.vocabulary) {
+        return None;
+    }
+    if log_probs.values.iter().any(|v| v.is_nan() || *v == f32::INFINITY) {
+        return None;
+    }
     let frames = log_probs.frames;
     if tokens.is_empty() {
         return Some(vec![]);
+    }
+    let repeats = tokens.windows(2).filter(|w| w[0] == w[1]).count();
+    if frames < tokens.len() + repeats {
+        return None;
     }
     // The extended transcript: blank, t1, blank, t2, ..., blank.
     let mut states = vec![blank];
@@ -60,9 +73,6 @@ pub fn align(log_probs: &LogProbs, tokens: &[usize], blank: usize) -> Option<Vec
         states.push(blank);
     }
     let count = states.len();
-    if frames < tokens.len() {
-        return None;
-    }
     let neg = f64::NEG_INFINITY;
     let mut score = vec![neg; count];
     let mut next = vec![neg; count];
@@ -139,5 +149,65 @@ mod tests {
         let spans = align(&log(&probs), &[1, 1], 0).unwrap();
         assert_eq!(spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(), [(0, 1), (2, 3)]);
         assert!(align(&log(&probs[..1]), &[1, 1], 0).is_none());
+    }
+
+    #[test]
+    fn guards_vocabulary_tokens_repeats_nan_inf_ties_and_slicing() {
+        // Invalid vocabulary, blank, or token index.
+        assert!(align(&LogProbs::new(0, 0, vec![]), &[], 0).is_none());
+        let one_frame = log(&[[0.1, 0.8, 0.1]]);
+        assert!(align(&one_frame, &[1], 3).is_none());
+        assert!(align(&one_frame, &[3], 0).is_none());
+
+        // Empty tokens and 0-frame vs 1-frame 1-token.
+        let zero_frames = LogProbs::new(0, 3, vec![]);
+        assert_eq!(align(&zero_frames, &[], 0), Some(vec![]));
+        assert!(align(&zero_frames, &[1], 0).is_none());
+        let single = align(&one_frame, &[1], 0).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!((single[0].start, single[0].end), (0, 1));
+        assert!((single[0].score - 0.8).abs() < 1e-5);
+
+        // Repeated tokens [1, 1] require at least 3 frames (token, blank, token): 2 frames must fail, 3 succeeds.
+        let two_frames = log(&[[0.05, 0.9, 0.05], [0.05, 0.9, 0.05]]);
+        assert!(align(&two_frames, &[1, 1], 0).is_none());
+        assert_eq!(
+            align(&two_frames, &[1, 2], 0).unwrap().iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
+            [(0, 1), (1, 2)]
+        );
+        let three_frames = log(&[[0.05, 0.9, 0.05], [0.9, 0.05, 0.05], [0.05, 0.9, 0.05]]);
+        assert_eq!(
+            align(&three_frames, &[1, 1], 0).unwrap().iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
+            [(0, 1), (2, 3)]
+        );
+
+        // -inf log-probs: impossible path returns None; sole finite path succeeds.
+        let neg = f32::NEG_INFINITY;
+        let all_neg = LogProbs::new(2, 3, vec![neg; 6]);
+        assert!(align(&all_neg, &[1], 0).is_none());
+        let sparse = LogProbs::new(2, 3, vec![neg, -0.1, neg, -0.2, neg, neg]);
+        let sparse_spans = align(&sparse, &[1], 0).unwrap();
+        assert_eq!((sparse_spans[0].start, sparse_spans[0].end), (0, 1));
+
+        // NaN and +inf log-probs are rejected without leaking NaN scores.
+        let with_nan = LogProbs::new(1, 3, vec![-1.0, f32::NAN, -1.0]);
+        assert!(align(&with_nan, &[1], 0).is_none());
+        let with_pos_inf = LogProbs::new(1, 3, vec![-1.0, f32::INFINITY, -1.0]);
+        assert!(align(&with_pos_inf, &[1], 0).is_none());
+
+        // Tie-breaking: on uniform probabilities, stay beats step/skip, and final blank wins on end tie.
+        let uniform = LogProbs::new(3, 3, vec![-(3.0f32.ln()); 9]);
+        let tied = align(&uniform, &[1], 0).unwrap();
+        // End tie picks final blank (frame 2 = blank); earlier frames stay in blank until stepping or stay in token.
+        assert_eq!(tied.len(), 1);
+        assert!(tied[0].end <= 2);
+
+        // LogProbs::slice clamps out-of-range and inverted bounds.
+        let mut lp = three_frames.clone();
+        assert_eq!(lp.slice(10, 20).frames, 0);
+        assert_eq!(lp.slice(2, 1).frames, 0);
+        assert_eq!(lp.slice(1, 99).frames, 2);
+        lp.extend(&one_frame);
+        assert_eq!(lp.frames, 4);
     }
 }

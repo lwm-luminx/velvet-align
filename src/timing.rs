@@ -237,8 +237,14 @@ pub fn syllable_line(
 ) -> Line {
     let body = text::scalars(line);
     if body.is_empty() || !body.chars().any(char::is_alphanumeric) {
-        let start = line_time.unwrap_or(0.0);
-        return Line { digest: String::new(), start, end: next_time.unwrap_or(start), syllables: vec![], flag: None };
+        let start = line_time.unwrap_or(0.0).max(0.0);
+        return Line {
+            digest: String::new(),
+            start,
+            end: next_time.unwrap_or(start).max(start),
+            syllables: vec![],
+            flag: None,
+        };
     }
     let pieces = match syllables {
         Some(f) => f(&body),
@@ -290,8 +296,8 @@ pub fn syllable_line(
 fn fill_gaps(timed: &mut [Timed], line_time: Option<f64>, next_time: Option<f64>) {
     let known: Vec<usize> = (0..timed.len()).filter(|&i| timed[i].start.is_some()).collect();
     if known.is_empty() {
-        let start = line_time.unwrap_or(0.0);
-        let end = next_time.unwrap_or(start + 0.4 * timed.len() as f64);
+        let start = line_time.unwrap_or(0.0).max(0.0);
+        let end = next_time.unwrap_or(start + 0.4 * timed.len() as f64).max(start);
         let step = (end - start) / timed.len().max(1) as f64;
         for (i, s) in timed.iter_mut().enumerate() {
             s.start = Some(start + i as f64 * step);
@@ -307,10 +313,12 @@ fn fill_gaps(timed: &mut [Timed], line_time: Option<f64>, next_time: Option<f64>
         let after = known.iter().find(|&&k| k > i).copied();
         let lo = match (before, line_time) {
             (Some(b), _) => timed[b].end.unwrap(),
-            (None, Some(t)) => t,
+            (None, Some(t)) => after.map_or(t, |a| t.min(timed[a].start.unwrap())),
             (None, None) => timed[after.unwrap()].start.unwrap() - 0.3,
-        };
-        let hi = after.map_or(lo + 0.3, |a| timed[a].start.unwrap());
+        }
+        .max(0.0);
+        let hi = after.map_or(lo + 0.3, |a| timed[a].start.unwrap().max(0.0));
+        let lo = lo.min(hi);
         timed[i].start = Some(lo);
         timed[i].end = Some(lo.max(hi));
     }
@@ -464,5 +472,53 @@ mod tests {
         assert_eq!(round3(1.0005), 1.0);
         assert_eq!(round3(0.12345), 0.123);
         assert_eq!(clock(1.3), "00:00:01.300");
+    }
+
+    #[test]
+    fn fill_gaps_keeps_syllables_non_negative_and_monotonic() {
+        // Untimed line starting with an unspellable token ("1, ") before 0.3s: clamped to 0.0, not -0.2.
+        let go_early = [
+            CharTime { index: 3, start: 0.1, end: 0.15, score: 0.9 },
+            CharTime { index: 4, start: 0.15, end: 0.25, score: 0.9 },
+        ];
+        let untimed = syllable_line("1, go", &go_early, None, None, None);
+        assert_eq!(untimed.syllables.len(), 2);
+        assert_eq!(untimed.syllables[0].start, 0.0);
+        assert_eq!(untimed.syllables[0].end, 0.1);
+        assert_eq!(untimed.syllables[1].start, 0.1);
+        assert!(untimed.syllables.windows(2).all(|w| w[0].start <= w[1].start && w[0].end <= w[1].end));
+
+        // Timed line at 2.0s whose first aligned word landed early inside SLACK_SECONDS at 1.2s: lo <= hi.
+        let go_slack = [
+            CharTime { index: 3, start: 1.2, end: 1.3, score: 0.9 },
+            CharTime { index: 4, start: 1.3, end: 1.4, score: 0.9 },
+        ];
+        let slack = syllable_line("1, go", &go_slack, Some(2.0), Some(4.0), None);
+        assert_eq!(slack.syllables[0].start, 1.2);
+        assert_eq!(slack.syllables[0].end, 1.2);
+        assert_eq!(slack.syllables[1].start, 1.2);
+        assert_eq!(slack.syllables[1].end, 1.4);
+        assert!(slack.syllables.windows(2).all(|w| w[0].start <= w[1].start));
+
+        // Normal timed line at 1.0s with aligned word at 1.5s keeps line_time on leading unspellable syllable.
+        let go_normal = [
+            CharTime { index: 3, start: 1.5, end: 1.6, score: 0.9 },
+            CharTime { index: 4, start: 1.6, end: 1.7, score: 0.9 },
+        ];
+        let normal = syllable_line("1, go", &go_normal, Some(1.0), Some(3.0), None);
+        assert_eq!(normal.syllables[0].start, 1.0);
+        assert_eq!(normal.syllables[0].end, 1.5);
+        assert_eq!(normal.syllables[1].start, 1.5);
+
+        // Trailing unspellable syllable extends 0.3s after the preceding aligned syllable.
+        let go_lead = [
+            CharTime { index: 0, start: 1.0, end: 1.1, score: 0.9 },
+            CharTime { index: 1, start: 1.1, end: 1.2, score: 0.9 },
+        ];
+        let trailing = syllable_line("go 1", &go_lead, None, None, None);
+        assert_eq!(trailing.syllables[0].start, 1.0);
+        assert_eq!(trailing.syllables[0].end, 1.2);
+        assert_eq!(trailing.syllables[1].start, 1.2);
+        assert_eq!(trailing.syllables[1].end, 1.5);
     }
 }

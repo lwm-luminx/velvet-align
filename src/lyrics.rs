@@ -153,10 +153,21 @@ pub fn from_folder(folder: &Path, title: Option<&str>, artist: Option<&str>, spo
 /// Musixmatch's synced lyrics (`matcher.subtitle.get`), else its plain lyrics (`matcher.lyrics.get`), with the
 /// venue's key. Not venue-owned: never written anywhere.
 pub fn from_musixmatch(title: &str, artist: Option<&str>, duration: Option<f64>, key: Option<&str>) -> Option<Lyrics> {
+    from_musixmatch_at("https://api.musixmatch.com/ws/1.1", title, artist, duration, key)
+}
+
+fn from_musixmatch_at(
+    base_url: &str,
+    title: &str,
+    artist: Option<&str>,
+    duration: Option<f64>,
+    key: Option<&str>,
+) -> Option<Lyrics> {
     let key = key.map(String::from).or_else(|| std::env::var("MUSIXMATCH_API_KEY").ok()).filter(|k| !k.is_empty())?;
     if title.is_empty() {
         return None;
     }
+    let base = base_url.trim_end_matches('/');
     let mut query = vec![("q_track", title.to_string()), ("apikey", key.clone()), ("subtitle_format", "lrc".into())];
     if let Some(a) = artist {
         query.push(("q_artist", a.into()));
@@ -165,7 +176,7 @@ pub fn from_musixmatch(title: &str, artist: Option<&str>, duration: Option<f64>,
         query.push(("f_subtitle_length", format!("{}", d.round_ties_even() as i64)));
         query.push(("f_subtitle_length_max_deviation", "3".into()));
     }
-    let body = get_json("https://api.musixmatch.com/ws/1.1/matcher.subtitle.get", &query);
+    let body = get_json(&format!("{base}/matcher.subtitle.get"), &query);
     let subtitle =
         body.as_ref().and_then(|b| b.pointer("/message/body/subtitle/subtitle_body")).and_then(Value::as_str);
     if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
@@ -178,7 +189,7 @@ pub fn from_musixmatch(title: &str, artist: Option<&str>, duration: Option<f64>,
     if let Some(a) = artist {
         query.push(("q_artist", a.into()));
     }
-    let body = get_json("https://api.musixmatch.com/ws/1.1/matcher.lyrics.get", &query)?;
+    let body = get_json(&format!("{base}/matcher.lyrics.get"), &query)?;
     let words = body.pointer("/message/body/lyrics/lyrics_body").and_then(Value::as_str).filter(|w| !w.is_empty())?;
     // The footer starts at its row of asterisks.
     let lines = non_empty_lines(words.split("*******").next().unwrap_or(""));
@@ -192,4 +203,93 @@ fn get_json(url: &str, query: &[(&str, String)]) -> Option<Value> {
     }
     let mut reply = request.call().ok()?;
     reply.body_mut().read_json::<Value>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn serve_musixmatch(bodies: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/ws/1.1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut request_lines = Vec::new();
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                request_lines.push(first.trim().to_string());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let text = body.to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            request_lines
+        });
+        (base, handle)
+    }
+
+    #[test]
+    fn musixmatch_handles_missing_keys_synced_lrc_and_plain_disclaimer_stripping() {
+        // Missing/empty key or empty title never hits the network.
+        assert!(from_musixmatch_at("http://127.0.0.1:1/ws/1.1", "Song", None, None, Some("")).is_none());
+        assert!(from_musixmatch_at("http://127.0.0.1:1/ws/1.1", "", Some("Artist"), Some(180.0), Some("k")).is_none());
+
+        // 1) Synced LRC from matcher.subtitle.get, then 2) empty subtitle -> fallback to matcher.lyrics.get.
+        let (base, handle) = serve_musixmatch(vec![
+            json!({
+                "message": {
+                    "body": {
+                        "subtitle": {
+                            "subtitle_body": "[00:05.00]First synced line\n[00:08.50]Second synced line\n"
+                        }
+                    }
+                }
+            }),
+            json!({"message": {"body": {"subtitle": {"subtitle_body": ""}}}}),
+            json!({
+                "message": {
+                    "body": {
+                        "lyrics": {
+                            "lyrics_body": "Plain line one\n\nPlain line two\n...\n\n******* This Lyrics is NOT for Commercial use *******\n(1409624999999)"
+                        }
+                    }
+                }
+            }),
+        ]);
+
+        let synced = from_musixmatch_at(&base, "My Song", Some("My Artist"), Some(184.4), Some("secret")).unwrap();
+        assert!(!synced.venue_owned);
+        assert_eq!(synced.source, "musixmatch");
+        assert_eq!(synced.lines, ["First synced line", "Second synced line"]);
+        assert_eq!(synced.times, [Some(5.0), Some(8.5)]);
+
+        let plain = from_musixmatch_at(&base, "Plain Song", Some("Singer"), None, Some("secret")).unwrap();
+        assert!(!plain.venue_owned);
+        assert_eq!(plain.source, "musixmatch");
+        assert_eq!(plain.lines, ["Plain line one", "Plain line two", "..."]);
+        assert_eq!(plain.times, [None, None, None]);
+
+        let reqs = handle.join().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[0].starts_with("GET /ws/1.1/matcher.subtitle.get?"));
+        assert!(reqs[0].contains("f_subtitle_length=184"));
+        assert!(reqs[0].contains("f_subtitle_length_max_deviation=3"));
+        assert!(reqs[1].starts_with("GET /ws/1.1/matcher.subtitle.get?"));
+        assert!(reqs[2].starts_with("GET /ws/1.1/matcher.lyrics.get?"));
+    }
 }

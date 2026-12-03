@@ -272,12 +272,21 @@ pub unsafe extern "C" fn velvet_align_free_string(string: *mut c_char) {
 mod tests {
     use super::*;
 
+    fn decode_and_free(ptr: *mut c_char) -> Value {
+        assert!(!ptr.is_null());
+        let value: Value = serde_json::from_str(unsafe { CStr::from_ptr(ptr) }.to_str().unwrap()).unwrap();
+        unsafe { velvet_align_free_string(ptr) };
+        value
+    }
+
     fn call(request: &str) -> Value {
         let request = CString::new(request).unwrap();
-        let answer = unsafe { velvet_align_time_song(request.as_ptr()) };
-        let value = serde_json::from_str(unsafe { CStr::from_ptr(answer) }.to_str().unwrap()).unwrap();
-        unsafe { velvet_align_free_string(answer) };
-        value
+        decode_and_free(unsafe { velvet_align_time_song(request.as_ptr()) })
+    }
+
+    fn call_folder(request: &str, progress: ProgressCallback, context: *mut c_void) -> Value {
+        let request = CString::new(request).unwrap();
+        decode_and_free(unsafe { velvet_align_time_folder(request.as_ptr(), progress, context) })
     }
 
     #[test]
@@ -285,6 +294,129 @@ mod tests {
         assert_eq!(call("not json")["outcome"], "failed");
         assert_eq!(call("{}")["error"], "no audio");
         assert!(call(r#"{"audio": "/no/such/file.m4a"}"#)["error"].as_str().unwrap().starts_with("No audio file"));
+    }
+
+    #[test]
+    fn null_invalid_utf8_and_non_object_json_are_rejected_safely() {
+        unsafe { velvet_align_free_string(std::ptr::null_mut()) };
+
+        let song_null = decode_and_free(unsafe { velvet_align_time_song(std::ptr::null()) });
+        assert_eq!(song_null["outcome"], "failed");
+        assert_eq!(song_null["error"], "no request");
+
+        let folder_null =
+            decode_and_free(unsafe { velvet_align_time_folder(std::ptr::null(), None, std::ptr::null_mut()) });
+        assert_eq!(folder_null["code"], 2);
+        assert_eq!(folder_null["error"], "no request");
+
+        let bad_utf8: [u8; 3] = [0xff, 0xfe, 0x00];
+        let song_utf8 = decode_and_free(unsafe { velvet_align_time_song(bad_utf8.as_ptr().cast()) });
+        assert_eq!(song_utf8["outcome"], "failed");
+        assert!(!song_utf8["error"].as_str().unwrap().is_empty());
+
+        let folder_utf8 =
+            decode_and_free(unsafe { velvet_align_time_folder(bad_utf8.as_ptr().cast(), None, std::ptr::null_mut()) });
+        assert_eq!(folder_utf8["code"], 2);
+
+        for non_obj in ["[]", "123", r#""hello""#, "true"] {
+            assert_eq!(call(non_obj)["error"], "the request is not a JSON object");
+            assert_eq!(call_folder(non_obj, None, std::ptr::null_mut())["error"], "the request is not a JSON object");
+        }
+        assert_eq!(call_folder("{}", None, std::ptr::null_mut())["error"], "no folder");
+    }
+
+    #[test]
+    fn guarded_catches_string_str_and_other_panics() {
+        let failed = |error: String| json!({"outcome": "failed", "error": error});
+        let from_string = decode_and_free(guarded(|| panic!("{}", format!("owned {}", 7)), failed));
+        assert_eq!(from_string["error"], "owned 7");
+
+        let from_str = decode_and_free(guarded(|| panic!("borrowed panic"), failed));
+        assert_eq!(from_str["error"], "borrowed panic");
+
+        let from_other = decode_and_free(guarded(|| std::panic::panic_any(99usize), failed));
+        assert_eq!(from_other["error"], "velvet-align stopped unexpectedly");
+    }
+
+    #[test]
+    fn time_song_and_time_folder_invoke_progress_callback_and_strip_interior_nuls() {
+        type Event = (usize, usize, String, Option<String>);
+        unsafe extern "C" fn record_progress(
+            context: *mut c_void,
+            number: usize,
+            total: usize,
+            song: *const c_char,
+            outcome: *const c_char,
+        ) {
+            let events = unsafe { &mut *(context as *mut Vec<Event>) };
+            let song = unsafe { CStr::from_ptr(song) }.to_str().unwrap().to_string();
+            let outcome = if outcome.is_null() {
+                None
+            } else {
+                Some(unsafe { CStr::from_ptr(outcome) }.to_str().unwrap().to_string())
+            };
+            events.push((number, total, song, outcome));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let set = dir.path().join("Set");
+        let lyrics = dir.path().join("Lyrics");
+        let out = dir.path().join("Timing");
+        std::fs::create_dir_all(&set).unwrap();
+        std::fs::create_dir_all(&lyrics).unwrap();
+        let audio = set.join("4uLU6hMCjMI75M1A2tKUQC.m4a");
+        std::fs::write(&audio, b"").unwrap();
+        std::fs::write(lyrics.join("4uLU6hMCjMI75M1A2tKUQC.txt"), "Hello world\n").unwrap();
+
+        // Single-song dry run and missing-lyrics outcomes through velvet_align_time_song.
+        let dry_req = json!({
+            "audio": audio,
+            "lines": ["Hello world"],
+            "out": out,
+            "noAudiencekit": true,
+            "noMusicbrainz": true,
+            "dryRun": true,
+        });
+        let dry_ans = call(&dry_req.to_string());
+        assert_eq!(dry_ans["outcome"], "to time");
+        assert!(dry_ans["file"].as_str().unwrap().ends_with(".json"));
+
+        let empty_lyrics = dir.path().join("EmptyLyrics");
+        std::fs::create_dir_all(&empty_lyrics).unwrap();
+        let no_lyrics_req = json!({
+            "audio": audio,
+            "title": "Unmatched",
+            "lyricsFolder": empty_lyrics,
+            "out": out,
+            "musixmatchKey": "",
+            "noAudiencekit": true,
+            "noMusicbrainz": true,
+        });
+        assert_eq!(call(&no_lyrics_req.to_string())["outcome"], "no lyrics");
+
+        // Folder run with a playlist containing an interior NUL byte in the track title.
+        let playlist = dir.path().join("playlist.json");
+        std::fs::write(
+            &playlist,
+            r#"[{"spotifyTrackId": "4uLU6hMCjMI75M1A2tKUQC", "title": "Null\u0000Song", "artist": "Singer"}]"#,
+        )
+        .unwrap();
+        let mut events: Vec<Event> = Vec::new();
+        let folder_req = json!({
+            "folder": set,
+            "playlist": playlist,
+            "lyricsFolder": lyrics,
+            "out": out,
+            "noAudiencekit": true,
+            "noMusicbrainz": true,
+            "dryRun": true,
+        });
+        let ans = call_folder(&folder_req.to_string(), Some(record_progress), (&mut events as *mut Vec<Event>).cast());
+        assert_eq!(ans["code"], 0);
+        assert_eq!(
+            events,
+            vec![(1, 1, "Singer - NullSong".into(), None), (1, 1, "Singer - NullSong".into(), Some("to time".into())),]
+        );
     }
 
     #[test]
