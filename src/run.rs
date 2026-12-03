@@ -128,6 +128,9 @@ impl Options {
 
 /// Timed lines paired with optional vocal pitch contour and melody key metadata.
 pub type Aligned = (Vec<Line>, Option<timing::Pitch>, Option<timing::MelodyKey>);
+/// Timed lines paired with vocal pitch, melody key, bassline pitch, and drums rhythm.
+pub type AlignedFull =
+    (Vec<Line>, Option<timing::Pitch>, Option<timing::MelodyKey>, Option<timing::Pitch>, Option<timing::Rhythm>);
 
 /// The aligner: per-line timing for a job's words in its audio. The models live behind it, loaded once for however
 /// many songs.
@@ -152,6 +155,11 @@ pub trait Aligner {
         let _ = melody;
         let (lines, pitch) = self.align(job, separate)?;
         Ok((lines, pitch, None))
+    }
+
+    fn align_full(&mut self, job: &Job, separate: bool, melody: bool) -> Result<AlignedFull, String> {
+        let (lines, pitch, melody_key) = self.align_with_melody(job, separate, melody)?;
+        Ok((lines, pitch, melody_key, None, None))
     }
 }
 
@@ -395,10 +403,32 @@ pub fn write_with_extras(
     melody: Option<&timing::MelodyKey>,
     model: &str,
 ) -> Result<String, String> {
+    write_with_stems(job, lines, pitch, melody, None, None, model)
+}
+
+/// Writes the timing file with vocal pitch, melody key, bassline, and rhythm metadata; what to print.
+pub fn write_with_stems(
+    job: &Job,
+    lines: &[Line],
+    pitch: Option<&timing::Pitch>,
+    melody: Option<&timing::MelodyKey>,
+    bass: Option<&timing::Pitch>,
+    rhythm: Option<&timing::Rhythm>,
+    model: &str,
+) -> Result<String, String> {
     let model =
         job.separate.map(|sep| model_name_with_melody(sep, melody.is_some())).unwrap_or_else(|| model.to_string());
-    let mut document =
-        timing::document_with_extras(&job.recording, &job.works, &job.words.lines, lines, pitch, melody, &model);
+    let mut document = timing::document_with_stems(
+        &job.recording,
+        &job.works,
+        &job.words.lines,
+        lines,
+        pitch,
+        melody,
+        bass,
+        rhythm,
+        &model,
+    );
     if let Some(out) = job.target.parent() {
         crate::features::attach_to_timing(&mut document, &job.audio, out);
     }
@@ -520,9 +550,20 @@ pub fn run_batch(
                 Prepared::Job(_) if session.options.dry_run => Ok("to time".into()),
                 Prepared::Job(job) => {
                     eprintln!("[{number}/{total}] {name}");
-                    let (lines, pitch, melody_key) =
-                        aligner.align_with_melody(&job, job.separate.unwrap_or(separate), melody)?;
-                    println!("{}", write_with_extras(&job, &lines, pitch.as_ref(), melody_key.as_ref(), &model)?);
+                    let (lines, pitch, melody_key, bass, rhythm) =
+                        aligner.align_full(&job, job.separate.unwrap_or(separate), melody)?;
+                    println!(
+                        "{}",
+                        write_with_stems(
+                            &job,
+                            &lines,
+                            pitch.as_ref(),
+                            melody_key.as_ref(),
+                            bass.as_ref(),
+                            rhythm.as_ref(),
+                            &model
+                        )?
+                    );
                     library.update(
                         &song.audio,
                         &[("timed", json!(file_name_of(&job.target))), ("requested_model", json!(model))],

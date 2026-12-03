@@ -25,6 +25,7 @@ pub mod pitch;
 pub mod pitch_stats;
 pub mod proxy;
 pub mod redo;
+pub mod rhythm;
 pub mod run;
 pub mod text;
 pub mod timing;

@@ -166,11 +166,11 @@ pub fn time_song(request: &Map<String, Value>) -> Value {
     if options.dry_run {
         return json!({"outcome": "to time", "file": job.target});
     }
-    let aligned = with_models(&options, |aligner| {
-        aligner.align_with_melody(&job, job.separate.unwrap_or(separate), options.melody)
+    let aligned =
+        with_models(&options, |aligner| aligner.align_full(&job, job.separate.unwrap_or(separate), options.melody));
+    let result = aligned.and_then(|(lines, pitch, melody_key, bass, rhythm)| {
+        run::write_with_stems(&job, &lines, pitch.as_ref(), melody_key.as_ref(), bass.as_ref(), rhythm.as_ref(), &model)
     });
-    let result = aligned
-        .and_then(|(lines, pitch, key)| run::write_with_extras(&job, &lines, pitch.as_ref(), key.as_ref(), &model));
     match result {
         Ok(message) => {
             let document = std::fs::read_to_string(&job.target)

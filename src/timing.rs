@@ -240,6 +240,15 @@ pub struct Pitch {
     pub frames: Vec<Option<f64>>,
 }
 
+/// Tempo, beat grid, and meter extracted from the isolated drums stem.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rhythm {
+    pub bpm: f64,
+    pub beats: Vec<f64>,
+    #[serde(rename = "beatsPerBar")]
+    pub beats_per_bar: u8,
+}
+
 struct Timed {
     length: usize,
     start: Option<f64>,
@@ -412,6 +421,22 @@ pub fn document_with_extras<S: AsRef<str>>(
     melody: Option<&MelodyKey>,
     model: &str,
 ) -> Value {
+    document_with_stems(recording, works, lyric_lines, lines, pitch, melody, None, None, model)
+}
+
+/// [`document_with_extras`] plus the bassline contour and the drums' rhythm, when there are any.
+#[allow(clippy::too_many_arguments)]
+pub fn document_with_stems<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    pitch: Option<&Pitch>,
+    melody: Option<&MelodyKey>,
+    bass: Option<&Pitch>,
+    rhythm: Option<&Rhythm>,
+    model: &str,
+) -> Value {
     let mut out = Map::new();
     out.insert("format".into(), json!(FORMAT));
     out.insert("recording".into(), recording.to_json());
@@ -425,6 +450,12 @@ pub fn document_with_extras<S: AsRef<str>>(
     out.insert("lines".into(), serde_json::to_value(lines).unwrap());
     if let Some(pitch) = pitch {
         out.insert("pitch".into(), serde_json::to_value(pitch).unwrap());
+    }
+    if let Some(bass) = bass {
+        out.insert("bass".into(), serde_json::to_value(bass).unwrap());
+    }
+    if let Some(rhythm) = rhythm {
+        out.insert("rhythm".into(), serde_json::to_value(rhythm).unwrap());
     }
     Value::Object(out)
 }

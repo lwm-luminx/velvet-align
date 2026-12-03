@@ -27,8 +27,9 @@ use crate::align::{self, Tokens};
 use crate::audio::{self, Audio};
 use crate::ctc::LogProbs;
 use crate::pitch;
+use crate::rhythm;
 use crate::run::{self, Aligner, Job};
-use crate::timing::{Line, Pitch};
+use crate::timing::{Line, Pitch, Rhythm};
 
 pub const SAMPLE_RATE: u32 = 16000;
 pub const CHUNK_SECONDS: usize = 30;
@@ -457,13 +458,17 @@ fn stereo(audio: &Audio) -> [Vec<f32>; 2] {
 }
 
 /// The models, loaded once for however many songs: a night's set reuses them.
+type FeatureSamples = (PathBuf, bool, Vec<f32>, Option<(Vec<f32>, Vec<f32>)>);
+
 pub struct OnnxAligner {
     folder: PathBuf,
     device: String,
     characters: Option<Characters>,
     demucs: Option<Demucs>,
     downloaded: bool,
-    feature_samples: Option<(PathBuf, bool, Vec<f32>)>,
+    /// The song the features just separated: its path, whether it was separated, the vocals, and (when separated)
+    /// the drums and the bass, so timing the same song reuses the one Demucs pass.
+    feature_samples: Option<FeatureSamples>,
     sound: std::collections::HashMap<String, crate::features::sound::Sound>,
 }
 
@@ -560,21 +565,23 @@ impl Aligner for OnnxAligner {
         let mut result = if let Some(cached) = cached {
             cached.clone()
         } else {
-            // The vocals and the bass from one separation: Demucs runs the whole song once, not once a stem.
-            let (samples, bass) = if separate {
-                let mut stems = self.stems_from_audio(&audio, &["vocals", "bass"])?.into_iter();
-                (stems.next().unwrap_or_default(), stems.next())
+            // The vocals, drums and bass from one separation: Demucs runs the whole song once, not once a stem.
+            let (samples, others) = if separate {
+                let mut stems = self.stems_from_audio(&audio, &["vocals", "drums", "bass"])?.into_iter();
+                let vocals = stems.next().unwrap_or_default();
+                (vocals, stems.next().zip(stems.next()))
             } else {
                 (audio::resample(&audio.mono(), audio.rate, SAMPLE_RATE), None)
             };
+            let bass = others.as_ref().map(|(_, bass)| bass);
             let pitch = pitch::extract(&samples, SAMPLE_RATE);
             let mut result = crate::features::dsp::analyze(&audio, pitch.as_ref(), separate)?;
             if let Some(bass) = bass {
                 result["bass"] =
-                    serde_json::to_value(pitch::extract_bass(&bass, SAMPLE_RATE)).map_err(|e| e.to_string())?;
+                    serde_json::to_value(pitch::extract_bass(bass, SAMPLE_RATE)).map_err(|e| e.to_string())?;
                 result["bassSource"] = Value::String("bass-stem".into());
             }
-            self.feature_samples = Some((path.to_path_buf(), separate, samples));
+            self.feature_samples = Some((path.to_path_buf(), separate, samples, others));
             result
         };
         let mut errors = serde_json::Map::new();
@@ -612,16 +619,27 @@ impl Aligner for OnnxAligner {
     }
 
     fn align_with_melody(&mut self, job: &Job, separate: bool, melody: bool) -> Result<run::Aligned, String> {
-        let samples = match self.feature_samples.take() {
-            Some((path, sep, samples)) if path == job.audio && sep == separate => samples,
+        let (lines, pitch, melody_key, _, _) = self.align_full(job, separate, melody)?;
+        Ok((lines, pitch, melody_key))
+    }
+
+    fn align_full(&mut self, job: &Job, separate: bool, melody: bool) -> Result<run::AlignedFull, String> {
+        let (samples, others) = match self.feature_samples.take() {
+            Some((path, sep, samples, others)) if path == job.audio && sep == separate => (samples, others),
             _ => {
                 if separate {
-                    self.vocals(&job.audio)?
+                    // Drums and bass come out of the same Demucs runs as the vocals, at no extra cost.
+                    let audio = audio::load(&job.audio)?;
+                    let mut stems = self.stems_from_audio(&audio, &["vocals", "drums", "bass"])?.into_iter();
+                    let vocals = stems.next().unwrap_or_default();
+                    (vocals, stems.next().zip(stems.next()))
                 } else {
-                    self.mixed(&job.audio)?
+                    (self.mixed(&job.audio)?, None)
                 }
             }
         };
+        let bass = others.as_ref().and_then(|(_, b)| pitch::extract_range(b, SAMPLE_RATE, 35.0, 260.0));
+        let rhythm: Option<Rhythm> = others.as_ref().and_then(|(d, _)| rhythm::extract(d, SAMPLE_RATE));
         let characters = self.characters()?;
         let frame_seconds = characters.frame_seconds;
         let log_probs = characters.log_probs(&samples)?;
@@ -640,7 +658,7 @@ impl Aligner for OnnxAligner {
             (true, Some(pitch)) => crate::melody::annotate_lines(&mut lines, pitch),
             _ => None,
         };
-        Ok((lines, pitch, melody_key))
+        Ok((lines, pitch, melody_key, bass, rhythm))
     }
 }
 

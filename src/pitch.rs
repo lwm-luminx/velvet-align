@@ -13,7 +13,7 @@ use crate::timing::{Line, Pitch};
 
 /// Frame rate of the extracted pitch contour (frames per second).
 pub const FRAME_RATE: f64 = 20.0;
-const MIN_HZ: f64 = 75.0;
+const MIN_HZ: f64 = 100.0;
 const MAX_HZ: f64 = 1050.0;
 const YIN_THRESHOLD: f64 = 0.22;
 const YIN_MAX_FALLBACK: f64 = 0.35;
@@ -96,6 +96,15 @@ pub fn extract_for_lines(
 /// Bass guitar/synth range, including low B (30.87 Hz). Use an isolated bass stem.
 pub fn extract_bass(samples: &[f32], sample_rate: u32) -> Option<Pitch> {
     let raw = raw_frames(samples, sample_rate, 28.0, 450.0)?;
+    finish(clean(&raw, None, &PitchConfig::default()))
+}
+
+/// A cleaned monophonic contour within `min_hz..=max_hz`, for any range [`extract`] and [`extract_bass`] don't cover.
+pub fn extract_range(samples: &[f32], sample_rate: u32, min_hz: f64, max_hz: f64) -> Option<Pitch> {
+    if min_hz <= 0.0 || max_hz <= min_hz {
+        return None;
+    }
+    let raw = raw_frames(samples, sample_rate, min_hz, max_hz)?;
     finish(clean(&raw, None, &PitchConfig::default()))
 }
 
@@ -195,6 +204,20 @@ fn frame_midi(frame: &[f32], sample_rate: u32, tau_min: usize, tau_max: usize, m
             }
             tau_min + t
         }
+    };
+    // Guard against subharmonic octave-below drops: if tau/2 also has a strong dip, prefer the fundamental.
+    let half_center = tau / 2;
+    let tau = if half_center >= tau_min {
+        let lo = (half_center.saturating_sub(2)).max(tau_min);
+        let hi = (half_center + 2).min(tau_max - 1);
+        let (offset, &val) = cmnd[lo..=hi]
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .unwrap();
+        if val <= YIN_MAX_FALLBACK && val <= cmnd[tau] * 1.35 { lo + offset } else { tau }
+    } else {
+        tau
     };
     let aperiodicity = cmnd[tau];
 
