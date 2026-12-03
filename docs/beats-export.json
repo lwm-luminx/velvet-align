@@ -1,0 +1,19 @@
+{
+  "model": "beats",
+  "inputShape": [
+    1,
+    998,
+    128
+  ],
+  "outputShape": [
+    1,
+    496,
+    768
+  ],
+  "cosine": 1.0000001192092896,
+  "maxAbsError": 1.0251998901367188e-05,
+  "sha256": "f2a017c8ffd6c75ec8a196fa60e04bc636ae96de7dffa28887e7f82a187bea32",
+  "bytes": 367354066,
+  "torch": "2.15.0",
+  "onnxruntime": "1.32.0"
+}

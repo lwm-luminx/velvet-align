@@ -48,6 +48,74 @@ pub const HTDEMUCS: Pinned = Pinned {
     replaces: &["htdemucs"],
 };
 
+/// LAION Apache-2.0 weights, exported/quantized by DeafBoyAudio. The log-mel frontend is in the graph.
+pub const CLAP: Pinned = Pinned {
+    name: "clap_audio",
+    url: "https://huggingface.co/DeafBoyAudio/audio-compass-models/resolve/87f9d2130630e66e90f32d039c48502e90c22c4e/clap_audio.onnx",
+    sha256: "6e1bb909c2e8880e0714f97c075a3661f710cf020795de0f317d16bd502666bc",
+    bytes: 82_027_689,
+    model: "laion/larger_clap_music_and_speech/onnx-int8-6e1bb909",
+    replaces: &[],
+};
+
+pub const CLAP2: Pinned = Pinned {
+    name: "clap2_audio",
+    url: "https://huggingface.co/agustinissidoro/clap2-medium-audioxl-s1B-onnx/resolve/2dc752dd847fa638765c1b842ab47194eea6df3c/onnx/audio_model.onnx",
+    sha256: "9eb0c8e416beeadf6e9d3944a0aa0fd550922e49cb9cb84e2a65b8656c922caf",
+    bytes: 264_736_258,
+    model: "laion/clap2-medium-audioxl-s1B/onnx-9eb0c8e4",
+    replaces: &[],
+};
+
+/// Locally exported research artifacts; no unverified public mirror is substituted.
+pub const BEATS: Pinned = Pinned {
+    name: "beats",
+    url: "",
+    sha256: "f2a017c8ffd6c75ec8a196fa60e04bc636ae96de7dffa28887e7f82a187bea32",
+    bytes: 367_354_066,
+    model: "microsoft/BEATs_iter3_plus_AS2M/onnx-f2a017c8",
+    replaces: &[],
+};
+pub const MUSICFM: Pinned = Pinned {
+    name: "musicfm",
+    url: "",
+    sha256: "fdd08c1d451c1a2bce65745a928029eb848f730a3a2a7db6ff3eb78716bc11c9",
+    bytes: 782_824_005,
+    model: "minzwon/MusicFM-MSD/layer7-onnx-fdd08c1d",
+    replaces: &[],
+};
+
+/// A feature model is fetched only when that feature is requested. Verify even pre-existing files,
+/// so the embedding model identifier always denotes the exact pinned weights.
+pub fn ensure_feature_model(folder: &Path, pinned: &Pinned) -> Result<(), String> {
+    let path = folder.join(format!("{}.onnx", pinned.name));
+    if let Ok(mut file) = std::fs::File::open(&path) {
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0u8; 1 << 20];
+        loop {
+            let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buffer[..n]);
+        }
+        if hex::encode(hash.finalize()) == pinned.sha256 {
+            return Ok(());
+        }
+    }
+    if pinned.url.is_empty() {
+        return Err(format!(
+            "Missing or invalid research model {} at {}; see docs/AUDIO_RESEARCH.md",
+            pinned.model,
+            path.display()
+        ));
+    }
+    if std::env::var("VELVET_ALIGN_NO_DOWNLOAD").as_deref() == Ok("1") {
+        return Err(format!("Missing or invalid pinned {} at {}; downloads disabled", pinned.model, path.display()));
+    }
+    fetch(folder, pinned)
+}
+
 /// The JSON beside each ONNX file: what `models::Characters` and `models::Demucs` read.
 pub fn metadata(pinned: &Pinned) -> Value {
     let mut meta = if pinned.name == "wav2vec2" {
@@ -59,6 +127,11 @@ pub fn metadata(pinned: &Pinned) -> Value {
             "vocabulary": vocabulary, "sample_rate": 16000, "frame_seconds": 0.02, "normalize": true,
             "input": "input", "output": "output",
         })
+    } else if pinned.name == "clap2_audio" {
+        json!({"sample_rate": 32000, "embedding_dim": 640, "frontend": "in-graph", "license": "Apache-2.0"})
+    } else if pinned.name == "clap_audio" {
+        json!({"sample_rate": 48000, "clip_samples": 480000, "embedding_dim": 512,
+            "frontend": "in-graph", "padding": "repeatpad", "license": "Apache-2.0"})
     } else {
         json!({
             "graph": "waveform", "sample_rate": 44100, "segment_length": 343980,

@@ -1,6 +1,6 @@
 [package]
 name = "velvet-align"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Syllable timing for sung lyrics from audio you own, on your own Mac: Demucs vocal stem, wav2vec2 CTC forced alignment"
@@ -9,7 +9,7 @@ repository = "https://github.com/lwm-luminx/velvet-align"
 readme = "README.md"
 keywords = ["lyrics", "forced-alignment", "karaoke", "wav2vec2", "demucs"]
 categories = ["multimedia::audio", "command-line-utilities"]
-exclude = ["archive/", ".github/", "tests/public_domain/.cache/"]
+exclude = [".agents/", "archive/", "research/", ".github/", "tests/public_domain/.cache/"]
 
 [lib]
 # rlib for Rust, staticlib and cdylib for Velvet Display and Arbiter (C ABI in src/ffi.rs, header in include/).
@@ -19,10 +19,18 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 name = "velvet-align"
 path = "src/main.rs"
 
+[[example]]
+name = "model_pipeline"
+required-features = ["models"]
+
+[[example]]
+name = "compare_embeddings"
+required-features = ["models"]
+
 [features]
 default = ["models"]
 # The models (ONNX Runtime, statically linked via download-binaries) and audio decoding.
-models = ["dep:ort", "dep:ndarray", "dep:symphonia", "dep:rustfft"]
+models = ["dep:ort", "dep:ndarray", "dep:symphonia", "dep:rustfft", "dep:ebur128"]
 # A local MusicBrainz mirror over PostgreSQL (--musicbrainz-dsn).
 mirror = ["dep:postgres"]
 
@@ -46,6 +54,7 @@ ort = { version = "2.0.0-rc.15", default-features = false, features = ["download
 postgres = { version = "0.19", optional = true }
 rustfft = { version = "6.4", optional = true }
 symphonia = { version = "0.6", features = ["all"], optional = true }
+ebur128 = { version = "0.1.10", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

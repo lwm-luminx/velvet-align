@@ -22,7 +22,7 @@ velvet-align is written in Rust: one program and one library, with no Python. Th
 ## Install
 
 ```sh
-brew install onnxruntime chromaprint       # ONNX Runtime for the models; fpcalc for the recording's fingerprint
+brew install chromaprint                   # optional fpcalc for recording fingerprints
 cargo install velvet-align                 # from crates.io; or --git https://github.com/lwm-luminx/velvet-align
 ```
 
@@ -50,7 +50,7 @@ python3 -m venv /tmp/export && /tmp/export/bin/pip install torch torchaudio "tra
 
 ### ONNX Runtime
 
-velvet-align loads ONNX Runtime's library when it first needs the models, so the program and the library build without it. It looks in `ORT_DYLIB_PATH`, then beside the program and in an app's `Frameworks` folder (Arbiter ships `libonnxruntime.dylib` there), then Homebrew's `/opt/homebrew/lib` and `/usr/local/lib`. The models run on the CPU by default. `--device coreml` tries Core ML for wav2vec2 on a Mac, but on an M3 it was slower than the CPU and moved the first lines of a song by seconds, and it gave Demucs a silent vocal stem, so Demucs always runs on the CPU.
+The default build statically links ONNX Runtime using the `ort` crate's downloaded native binaries. The macOS arm64 release needs no separate Homebrew ONNX Runtime installation or Python interpreter. Audio model weights are separate files. The models run on the CPU by default. `--device coreml` is available for the alignment model; Demucs and the research embedding backends use the CPU.
 
 ### Build options
 
@@ -83,6 +83,20 @@ velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv" --missing "to 
 - **Songs.** Each file's title, artist and ISRC come from its tags, else its name (`Artist - Title`, a leading track number dropped). A Spotify track ID anywhere in the name is used too.
 - **Playlist.** `--playlist` times only that playlist's tracks, in its order, with Spotify's names and track IDs, so Velvet Display finds the timing for the song Spotify is playing and shares it with other venues. It reads an Exportify CSV (`Track URI`, `Track Name`, `Artist Name(s)`, `ISRC`), a JSON track list (`spotifyTrackId`, `title`, `artist`, `isrc`, as in AudienceKit's media playlists), or text with one Spotify link a line. Each track takes the file with its Spotify ID in the name, else its ISRC, else its artist and title, else its title. `--missing` writes the tracks with no file to a CSV, a list of what to buy.
 - **Result.** One line per song timed, then a summary: timed, already timed, no lyrics, no audio, failed. A song that fails doesn't stop the rest; the exit code is 1 when any failed.
+
+## Audio features and model research
+
+The combined Rust pipeline runs feature extraction, lyric alignment, and melody extraction:
+
+```sh
+velvet-align --folder "$HOME/Music/Velvet Lossless" --all --sound-models all --models /path/to/research/models
+```
+
+Use `--features-only` to extract audio features without looking up lyrics. Use `--no-embeddings` for DSP alone, and `--no-separate` to measure the mix without downloading/running Demucs. Features include estimated tempo/beat grid, onsets, EBU R128 loudness, spectral statistics, and pitch/key estimates. The beat grid is a DSP estimate, not a trained downbeat detector.
+
+`--sound-models clap2,beats,musicfm,clap` selects independent, versioned ONNX embeddings. `all` selects all four. BEATs is the **provisional default**, based on a small local research comparison; see [research results and setup](docs/AUDIO_RESEARCH.md). BEATs and MusicFM require the locally exported artifacts; CLAP and CLAP2 have pinned downloads. The runtime and audio preprocessing are Rust; the optional developer export script uses Python once to produce ONNX files.
+
+Results are saved under the output directory's `Features/` folder. Unchanged successful features are cached independently of lyric timing. Partial model successes survive failures and retries. `--force` recomputes them. This pipeline produces audio features and embeddings; it does not implement lyric-topic embeddings, prose summaries, or AudienceKit worker reporting.
 
 ## A whole music library
 

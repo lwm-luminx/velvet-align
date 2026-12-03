@@ -11,8 +11,8 @@ pub mod align;
 pub mod audio;
 pub mod batch;
 pub mod ctc;
-#[cfg(feature = "models")]
 pub mod download;
+pub mod features;
 pub mod ffi;
 pub mod identity;
 pub mod library;

@@ -216,6 +216,8 @@ pub fn annotate_lines(lines: &mut [Line], samples: &[f32], sample_rate: u32, fra
             }
             pitches.sort_by(f64::total_cmp);
             let median = pitches[pitches.len() / 2];
+            syl.original_midi = Some(median);
+            syl.original_note = Some(midi_to_note(median.round().clamp(0.0, 127.0) as u8));
             let transposed = (median + shift).round().clamp(0.0, 127.0) as u8;
             syl.midi = Some(transposed);
             syl.note = Some(midi_to_note(transposed));
@@ -291,7 +293,16 @@ mod tests {
         let syllables: Vec<Syllable> = seq
             .iter()
             .map(|&(_, d)| {
-                let s = Syllable { length: 2, start: t, end: t + d, confidence: 0.9, note: None, midi: None };
+                let s = Syllable {
+                    length: 2,
+                    start: t,
+                    end: t + d,
+                    confidence: 0.9,
+                    note: None,
+                    midi: None,
+                    original_midi: None,
+                    original_note: None,
+                };
                 t += d;
                 s
             })
@@ -301,6 +312,15 @@ mod tests {
         let key = annotate_lines(&mut lines, &samples, sr, 0.02).expect("detected key");
         assert_eq!(key.transpose_semitones, 1);
         assert_eq!(key.target_key, "C major");
+        for syllable in &lines[0].syllables {
+            let original = syllable.original_midi.unwrap();
+            assert_eq!(syllable.midi.unwrap(), (original + 1.0).round() as u8);
+            assert_eq!(syllable.original_note.as_deref(), Some(midi_to_note(original.round() as u8).as_str()));
+        }
+        let json = serde_json::to_value(&lines).unwrap();
+        assert!(json[0]["syllables"][0]["originalMidi"].is_number());
+        let restored: Vec<Line> = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, lines);
         let notes: Vec<_> = lines[0].syllables.iter().map(|s| s.note.as_deref().unwrap()).collect();
         assert_eq!(notes, vec!["E4", "G4", "A4", "G4", "G4", "A4", "G4", "F4", "E4", "D4", "C4"]);
     }

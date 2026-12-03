@@ -111,6 +111,21 @@ struct Args {
     /// experimental: estimate each syllable's pitch transposed to Key of C (from vocal stem)
     #[arg(long)]
     melody: bool,
+    /// Extract native audio features and align lyrics with melody, in one resumable run
+    #[arg(long, conflicts_with = "features_only")]
+    all: bool,
+    /// Also extract tempo, beat grid, onsets, loudness, spectral descriptors and vocal pitch/range
+    #[arg(long)]
+    features: bool,
+    /// Extract audio features without looking up or aligning lyrics
+    #[arg(long, conflicts_with = "melody")]
+    features_only: bool,
+    /// Skip learned sound embeddings; extract only native DSP measurements
+    #[arg(long)]
+    no_embeddings: bool,
+    /// Embedding backends to run independently; all enables the research comparison set
+    #[arg(long, value_delimiter = ',', value_parser = ["clap2", "beats", "musicfm", "clap", "all"], default_value = "beats")]
+    sound_models: Vec<String>,
 }
 
 impl Args {
@@ -128,7 +143,11 @@ impl Args {
             force: self.force,
             models: self.models.clone(),
             dry_run: self.dry_run,
-            melody: self.melody,
+            melody: self.melody || self.all,
+            features: self.features || self.all || self.features_only,
+            features_only: self.features_only,
+            no_embeddings: self.no_embeddings,
+            sound_models: self.sound_models.clone(),
         }
     }
 
@@ -151,6 +170,19 @@ impl Args {
         if self.no_musicbrainz {
             out.push("--no-musicbrainz".into());
         }
+        if self.melody || self.all {
+            out.push("--melody".into());
+        }
+        if self.features || self.all {
+            out.push("--features".into());
+        }
+        if self.features_only {
+            out.push("--features-only".into());
+        }
+        if self.no_embeddings {
+            out.push("--no-embeddings".into());
+        }
+        out.extend(["--sound-models".into(), self.sound_models.join(",")]);
         out
     }
 
@@ -250,7 +282,20 @@ fn run_cli(args: &Args) -> Result<i32, String> {
     let out = options.out();
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut session = Session::new(options.clone());
-    match session.prepare(&song, &model, &out, None)? {
+    let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
+    let feature_result = if options.features {
+        velvet_align::features::extract(&song, &options, &mut *aligner, None).map(|_| ())
+    } else {
+        Ok(())
+    };
+    if options.features_only {
+        feature_result?;
+        return Ok(0);
+    }
+    if let Err(error) = &feature_result {
+        eprintln!("Audio features failed: {error}");
+    }
+    let timing_result = (|| match session.prepare(&song, &model, &out, None)? {
         Prepared::Outcome(run::REQUESTED) => {
             eprintln!(
                 "Asked AudienceKit for the words through Velvet Display (it must be running and signed in): run \
@@ -269,11 +314,11 @@ fn run_cli(args: &Args) -> Result<i32, String> {
             Ok(0)
         }
         Prepared::Job(job) => {
-            let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
             let (lines, pitch, melody_key) =
                 aligner.align_with_melody(&job, job.separate.unwrap_or(separate), options.melody)?;
             println!("{}", run::write_with_extras(&job, &lines, pitch.as_ref(), melody_key.as_ref(), &model)?);
             Ok(0)
         }
-    }
+    })();
+    if feature_result.is_err() { Ok(1) } else { timing_result }
 }

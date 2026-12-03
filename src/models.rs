@@ -52,7 +52,7 @@ fn runtime() -> Result<ort::environment::Environment, String> {
 
 /// Core ML only when asked for (`device` "coreml") and only for wav2vec2: on an M3 it gave Demucs a silent vocal stem,
 /// moved wav2vec2's first lines by seconds and ran slower than the CPU. "auto" and "cpu" both run on the CPU.
-fn session(path: &Path, device: &str, core_ml_ok: bool) -> Result<Session, String> {
+pub(crate) fn session(path: &Path, device: &str, core_ml_ok: bool) -> Result<Session, String> {
     let environment = runtime()?;
     if !path.is_file() {
         return Err(format!("No model at {}: see the README's Models section", path.display()));
@@ -443,6 +443,8 @@ pub struct OnnxAligner {
     characters: Option<Characters>,
     demucs: Option<Demucs>,
     downloaded: bool,
+    feature_samples: Option<(PathBuf, bool, Vec<f32>)>,
+    sound: std::collections::HashMap<String, crate::features::sound::Sound>,
 }
 
 impl OnnxAligner {
@@ -453,6 +455,8 @@ impl OnnxAligner {
             characters: None,
             demucs: None,
             downloaded: false,
+            feature_samples: None,
+            sound: std::collections::HashMap::new(),
         }
     }
 
@@ -467,13 +471,21 @@ impl OnnxAligner {
 
     /// The vocal stem, mono at 16 kHz: the backing track out of the way of the alignment.
     pub fn vocals(&mut self, path: &Path) -> Result<Vec<f32>, String> {
+        let audio = audio::load(path)?;
+        self.vocals_from_audio(&audio)
+    }
+
+    fn vocals_from_audio(&mut self, audio: &Audio) -> Result<Vec<f32>, String> {
+        self.stem_from_audio(audio, "vocals")
+    }
+
+    fn stem_from_audio(&mut self, audio: &Audio, source: &str) -> Result<Vec<f32>, String> {
         if self.demucs.is_none() {
             self.download()?;
             self.demucs = Some(Demucs::load(&self.folder, &self.device)?);
         }
         let demucs = self.demucs.as_mut().unwrap();
-        let audio = audio::load(path)?;
-        let [l, r] = stereo(&audio);
+        let [l, r] = stereo(audio);
         let mix =
             [audio::resample(&l, audio.rate, demucs.sample_rate), audio::resample(&r, audio.rate, demucs.sample_rate)];
         // Normalized by the mono reference, as the Python tool did.
@@ -482,7 +494,7 @@ impl OnnxAligner {
         let mean = reference.iter().map(|&x| x as f64).sum::<f64>() / n;
         let std = (reference.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt() + 1e-8;
         let normalized = mix.map(|c| c.iter().map(|&x| ((x as f64 - mean) / std) as f32).collect::<Vec<f32>>());
-        let stem = demucs.separate(&normalized, "vocals")?;
+        let stem = demucs.separate(&normalized, source)?;
         let mono: Vec<f32> =
             stem[0].iter().zip(&stem[1]).map(|(a, b)| (((*a + *b) as f64 / 2.0) * std + mean) as f32).collect();
         Ok(audio::resample(&mono, demucs.sample_rate, SAMPLE_RATE))
@@ -505,6 +517,59 @@ impl OnnxAligner {
 }
 
 impl Aligner for OnnxAligner {
+    fn features(
+        &mut self,
+        path: &Path,
+        separate: bool,
+        models: &[String],
+        cached: Option<&Value>,
+    ) -> Result<Value, String> {
+        self.feature_samples = None;
+        let audio = audio::load(path)?;
+        let mut result = if let Some(cached) = cached {
+            cached.clone()
+        } else {
+            let samples = if separate {
+                self.vocals_from_audio(&audio)?
+            } else {
+                audio::resample(&audio.mono(), audio.rate, SAMPLE_RATE)
+            };
+            let pitch = pitch::extract(&samples, SAMPLE_RATE);
+            let mut result = crate::features::dsp::analyze(&audio, pitch.as_ref(), separate)?;
+            if separate {
+                let bass = self.stem_from_audio(&audio, "bass")?;
+                result["bass"] =
+                    serde_json::to_value(pitch::extract_bass(&bass, SAMPLE_RATE)).map_err(|e| e.to_string())?;
+                result["bassSource"] = Value::String("bass-stem".into());
+            }
+            self.feature_samples = Some((path.to_path_buf(), separate, samples));
+            result
+        };
+        let mut errors = serde_json::Map::new();
+        if !result["soundEmbeddings"].is_object() {
+            result["soundEmbeddings"] = serde_json::json!({});
+        }
+        for name in models {
+            let run = (|| -> Result<(), String> {
+                let (pinned, _, _) = crate::features::sound::spec(name)?;
+                if result["soundEmbeddings"][name]["model"] == pinned.model
+                    && result["soundEmbeddings"][name]["vector"].is_array()
+                {
+                    return Ok(());
+                }
+                if !self.sound.contains_key(name) {
+                    self.sound.insert(name.clone(), crate::features::sound::Sound::load(&self.folder, name)?);
+                }
+                result["soundEmbeddings"][name] = self.sound.get_mut(name).unwrap().measure(&audio)?;
+                Ok(())
+            })();
+            if let Err(error) = run {
+                errors.insert(name.clone(), Value::String(error));
+            }
+        }
+        result["errors"] = Value::Object(errors);
+        Ok(result)
+    }
     fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String> {
         Ok(self.align(job, separate)?.0)
     }
@@ -515,7 +580,16 @@ impl Aligner for OnnxAligner {
     }
 
     fn align_with_melody(&mut self, job: &Job, separate: bool, melody: bool) -> Result<run::Aligned, String> {
-        let samples = if separate { self.vocals(&job.audio)? } else { self.mixed(&job.audio)? };
+        let samples = match self.feature_samples.take() {
+            Some((path, sep, samples)) if path == job.audio && sep == separate => samples,
+            _ => {
+                if separate {
+                    self.vocals(&job.audio)?
+                } else {
+                    self.mixed(&job.audio)?
+                }
+            }
+        };
         let pitch = pitch::extract(&samples, SAMPLE_RATE);
         let characters = self.characters()?;
         let frame_seconds = characters.frame_seconds;

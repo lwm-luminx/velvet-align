@@ -50,7 +50,7 @@ pub fn model_name_with_melody(separate: bool, melody: bool) -> String {
         parts.push("cmudict".into());
     }
     if melody {
-        parts.push("key-c-yin".into());
+        parts.push("key-c-yin-original/2".into());
     }
     parts.join(" ")
 }
@@ -105,9 +105,22 @@ pub struct Options {
     pub models: Option<PathBuf>,
     pub dry_run: bool,
     pub melody: bool,
+    pub features: bool,
+    pub features_only: bool,
+    pub no_embeddings: bool,
+    pub sound_models: Vec<String>,
 }
 
 impl Options {
+    pub fn sound_models(&self) -> Vec<String> {
+        if self.no_embeddings {
+            return vec![];
+        }
+        if self.sound_models.iter().any(|s| s == "all") {
+            return ["clap2", "beats", "musicfm", "clap"].map(String::from).to_vec();
+        }
+        if self.sound_models.is_empty() { vec!["beats".into()] } else { self.sound_models.clone() }
+    }
     pub fn out(&self) -> PathBuf {
         self.out.clone().unwrap_or_else(|| default_folder("Timing"))
     }
@@ -119,6 +132,16 @@ pub type Aligned = (Vec<Line>, Option<timing::Pitch>, Option<timing::MelodyKey>)
 /// The aligner: per-line timing for a job's words in its audio. The models live behind it, loaded once for however
 /// many songs.
 pub trait Aligner {
+    /// Native measurements independent of lyrics; implementations may reuse the vocal stem for alignment.
+    fn features(
+        &mut self,
+        _audio: &Path,
+        _separate: bool,
+        _models: &[String],
+        _cached: Option<&Value>,
+    ) -> Result<Value, String> {
+        Err("this build has no audio feature extractor (build with --features models)".into())
+    }
     fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String>;
 
     fn align(&mut self, job: &Job, separate: bool) -> Result<(Vec<Line>, Option<timing::Pitch>), String> {
@@ -374,8 +397,11 @@ pub fn write_with_extras(
 ) -> Result<String, String> {
     let model =
         job.separate.map(|sep| model_name_with_melody(sep, melody.is_some())).unwrap_or_else(|| model.to_string());
-    let document =
+    let mut document =
         timing::document_with_extras(&job.recording, &job.works, &job.words.lines, lines, pitch, melody, &model);
+    if let Some(out) = job.target.parent() {
+        crate::features::attach_to_timing(&mut document, &job.audio, out);
+    }
     std::fs::write(&job.target, timing::to_json_text(&document))
         .map_err(|e| format!("{}: {e}", job.target.display()))?;
     if job.words.venue_owned {
@@ -439,6 +465,8 @@ pub fn run_batch(
     let mut results: HashMap<String, Vec<String>> = HashMap::new();
     let mut requested: Vec<Song> = vec![];
     let identifying = !(session.options.no_musicbrainz || session.options.musicbrainz_dsn.is_some());
+    let mut feature_failures = std::collections::HashSet::new();
+    let mut feature_done = std::collections::HashSet::new();
 
     let mut one = |session: &mut Session,
                    library: &mut Library,
@@ -451,8 +479,34 @@ pub fn run_batch(
         if let Some(p) = progress.as_mut() {
             p(number, total, &name, None);
         }
+        if session.options.features && !feature_done.contains(&song.audio) {
+            eprintln!("[{number}/{total}] Audio features: {name}");
+            match crate::features::extract(song, &session.options, aligner, Some(library)) {
+                Ok(_) => {
+                    feature_done.insert(song.audio.clone());
+                }
+                Err(error) => {
+                    eprintln!("[{number}/{total}] {name}: audio features failed: {error}");
+                    feature_failures.insert(song.audio.clone());
+                }
+            }
+        }
         let outcome: String = (|| -> Result<String, String> {
-            let skipped = if session.options.force { None } else { library.skip(&song.audio, &out, identifying) };
+            if session.options.features_only {
+                return Ok(if feature_failures.contains(&song.audio) {
+                    FAILED
+                } else if session.options.dry_run {
+                    "to extract"
+                } else {
+                    "features ready"
+                }
+                .into());
+            }
+            let skipped = if session.options.force {
+                None
+            } else {
+                library.skip_with_model(&song.audio, &out, identifying, &model)
+            };
             if let Some(skipped) = skipped {
                 return Ok(skipped.to_string());
             }
@@ -469,7 +523,10 @@ pub fn run_batch(
                     let (lines, pitch, melody_key) =
                         aligner.align_with_melody(&job, job.separate.unwrap_or(separate), melody)?;
                     println!("{}", write_with_extras(&job, &lines, pitch.as_ref(), melody_key.as_ref(), &model)?);
-                    library.update(&song.audio, &[("timed", json!(file_name_of(&job.target)))]);
+                    library.update(
+                        &song.audio,
+                        &[("timed", json!(file_name_of(&job.target))), ("requested_model", json!(model))],
+                    );
                     Ok(TIMED.into())
                 }
             }
@@ -513,5 +570,8 @@ pub fn run_batch(
         results.entry(NO_AUDIO.into()).or_default().push(batch::track_label(track));
     }
     println!("{}", batch::summary(&results, session.options.dry_run));
-    Ok(if results.get(FAILED).is_some_and(|f| !f.is_empty()) { 1 } else { 0 })
+    if !feature_failures.is_empty() {
+        eprintln!("Audio feature extraction failed for {} file(s).", feature_failures.len());
+    }
+    Ok(if !feature_failures.is_empty() || results.get(FAILED).is_some_and(|f| !f.is_empty()) { 1 } else { 0 })
 }

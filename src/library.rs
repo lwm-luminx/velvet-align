@@ -84,6 +84,23 @@ impl Library {
         self.entry(audio)?.get("musicbrainz").cloned()
     }
 
+    /// Enabling melody or upgrading the model must not reuse a timing made without it.
+    pub fn skip_with_model(&self, audio: &Path, out: &Path, identify: bool, model: &str) -> Option<&'static str> {
+        let outcome = self.skip(audio, out, identify)?;
+        if outcome == crate::run::CACHED {
+            let file = self.entry(audio)?.get("timed")?.as_str()?;
+            let doc: Value = serde_json::from_slice(&std::fs::read(out.join(file)).ok()?).ok()?;
+            // A per-song redo intentionally flips separation. Remember the caller's requested model
+            // as well so the next ordinary sweep doesn't undo that correction.
+            if doc.get("model").and_then(Value::as_str) != Some(model)
+                && self.entry(audio)?.get("requested_model").and_then(Value::as_str) != Some(model)
+            {
+                return None;
+            }
+        }
+        Some(outcome)
+    }
+
     pub fn remember_identity(&mut self, audio: &Path, method: Option<&str>, recording: &Recording, works: &[WorkLink]) {
         let mut r = Map::new();
         if !recording.title.is_empty() {

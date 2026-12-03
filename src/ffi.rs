@@ -66,7 +66,13 @@ pub fn options(request: &Map<String, Value>) -> Options {
         force: flag(request, "force").unwrap_or(false),
         models: string(request, "models").map(PathBuf::from),
         dry_run: flag(request, "dryRun").unwrap_or(false),
-        melody: flag(request, "melody").unwrap_or(false),
+        melody: flag(request, "melody").unwrap_or(false) || flag(request, "all").unwrap_or(false),
+        features: flag(request, "features").unwrap_or(false)
+            || flag(request, "all").unwrap_or(false)
+            || flag(request, "featuresOnly").unwrap_or(false),
+        features_only: flag(request, "featuresOnly").unwrap_or(false),
+        no_embeddings: flag(request, "noEmbeddings").unwrap_or(false),
+        sound_models: strings(request, "soundModels"),
     }
 }
 
@@ -126,29 +132,58 @@ pub fn time_song(request: &Map<String, Value>) -> Value {
         return json!({"outcome": run::FAILED, "error": format!("No audio file at {}", song.audio.display())});
     }
     let separate = !options.no_separate;
-    let model = run::model_name(separate);
+    let model = run::model_name_with_melody(separate, options.melody);
     let out = options.out();
     if let Err(error) = std::fs::create_dir_all(&out) {
         return json!({"outcome": run::FAILED, "error": format!("{}: {error}", out.display())});
     }
     let mut session = Session::new(options.clone());
+    let feature_result = if options.features {
+        with_models(&options, |aligner| crate::features::extract(&song, &options, aligner, None))
+    } else {
+        Ok(PathBuf::new())
+    };
+    if options.features_only {
+        return match feature_result {
+            Ok(path) => {
+                json!({"outcome": if options.dry_run { "to extract" } else { "features ready" }, "featuresFile": path})
+            }
+            Err(error) => json!({"outcome": run::FAILED, "error": error}),
+        };
+    }
     let job = match session.prepare(&song, &model, &out, None) {
         Ok(Prepared::Job(job)) => job,
-        Ok(Prepared::Outcome(outcome)) => return json!({"outcome": outcome}),
+        Ok(Prepared::Outcome(outcome)) => {
+            return match feature_result {
+                Ok(path) => {
+                    json!({"outcome": outcome, "featuresFile": if options.features { Some(path) } else { None }})
+                }
+                Err(error) => json!({"outcome": run::FAILED, "timingOutcome": outcome, "error": error}),
+            };
+        }
         Err(error) => return json!({"outcome": run::FAILED, "error": error}),
     };
     if options.dry_run {
         return json!({"outcome": "to time", "file": job.target});
     }
-    let aligned = with_models(&options, |aligner| aligner.align(&job, job.separate.unwrap_or(separate)));
-    let result = aligned.and_then(|(lines, pitch)| run::write_with_pitch(&job, &lines, pitch.as_ref(), &model));
+    let aligned = with_models(&options, |aligner| {
+        aligner.align_with_melody(&job, job.separate.unwrap_or(separate), options.melody)
+    });
+    let result = aligned
+        .and_then(|(lines, pitch, key)| run::write_with_extras(&job, &lines, pitch.as_ref(), key.as_ref(), &model));
     match result {
         Ok(message) => {
             let document = std::fs::read_to_string(&job.target)
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
                 .unwrap_or(Value::Null);
-            json!({"outcome": run::TIMED, "file": job.target, "message": message, "document": document})
+            match feature_result {
+                Ok(path) => json!({"outcome": run::TIMED, "file": job.target, "message": message, "document": document,
+                    "featuresFile": if options.features { Some(path) } else { None }}),
+                Err(error) => {
+                    json!({"outcome": run::FAILED, "timingOutcome": run::TIMED, "file": job.target, "error": error})
+                }
+            }
         }
         Err(error) => json!({"outcome": run::FAILED, "error": error}),
     }

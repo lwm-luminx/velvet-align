@@ -208,6 +208,11 @@ pub struct Syllable {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub midi: Option<u8>,
+    /// Original estimated pitch before transposition; fractional MIDI retains tuning detail.
+    #[serde(rename = "originalMidi", skip_serializing_if = "Option::is_none", default)]
+    pub original_midi: Option<f64>,
+    #[serde(rename = "originalNote", skip_serializing_if = "Option::is_none", default)]
+    pub original_note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,6 +302,8 @@ pub fn syllable_line(
                 confidence: t.confidence,
                 note: None,
                 midi: None,
+                original_midi: None,
+                original_note: None,
             }
         })
         .collect();

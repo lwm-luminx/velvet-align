@@ -17,17 +17,27 @@ const MIN_RMS: f64 = 0.006;
 /// Extracts a vocal pitch contour in continuous MIDI semitones at [`FRAME_RATE`] Hz.
 /// Returns `None` if the audio is too short or contains no voiced frames.
 pub fn extract(samples: &[f32], sample_rate: u32) -> Option<Pitch> {
+    extract_range(samples, sample_rate, MIN_HZ, MAX_HZ)
+}
+
+/// Bass guitar/synth range, including low B (30.87 Hz). Use an isolated bass stem.
+pub fn extract_bass(samples: &[f32], sample_rate: u32) -> Option<Pitch> {
+    extract_range(samples, sample_rate, 28.0, 450.0)
+}
+
+fn extract_range(samples: &[f32], sample_rate: u32, min_hz: f64, max_hz: f64) -> Option<Pitch> {
     if sample_rate == 0 || samples.is_empty() {
         return None;
     }
     let hop = ((sample_rate as f64 / FRAME_RATE).round() as usize).max(1);
-    let window = ((sample_rate as usize) / 16).clamp(512, 4096);
+    let window =
+        ((sample_rate as f64 / min_hz * 3.0).ceil() as usize).max((sample_rate as usize) / 16).clamp(512, 8192);
     if samples.len() < window {
         return None;
     }
 
-    let tau_min = ((sample_rate as f64 / MAX_HZ).floor() as usize).max(2);
-    let tau_max = ((sample_rate as f64 / MIN_HZ).ceil() as usize).min(window / 2);
+    let tau_min = ((sample_rate as f64 / max_hz).floor() as usize).max(2);
+    let tau_max = ((sample_rate as f64 / min_hz).ceil() as usize).min(window / 2);
     if tau_max <= tau_min + 2 {
         return None;
     }
@@ -36,7 +46,7 @@ pub fn extract(samples: &[f32], sample_rate: u32) -> Option<Pitch> {
     let mut start = 0;
     while start + window <= samples.len() {
         let frame = &samples[start..start + window];
-        raw.push(frame_midi(frame, sample_rate, tau_min, tau_max));
+        raw.push(frame_midi(frame, sample_rate, tau_min, tau_max, min_hz, max_hz));
         start += hop;
     }
 
@@ -49,7 +59,14 @@ pub fn extract(samples: &[f32], sample_rate: u32) -> Option<Pitch> {
 }
 
 /// Estimates continuous MIDI pitch for a single frame using YIN cumulative mean normalized difference.
-fn frame_midi(frame: &[f32], sample_rate: u32, tau_min: usize, tau_max: usize) -> Option<f64> {
+fn frame_midi(
+    frame: &[f32],
+    sample_rate: u32,
+    tau_min: usize,
+    tau_max: usize,
+    min_hz: f64,
+    max_hz: f64,
+) -> Option<f64> {
     let mean_sq = frame.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / frame.len() as f64;
     if mean_sq.sqrt() < MIN_RMS {
         return None;
@@ -111,7 +128,7 @@ fn frame_midi(frame: &[f32], sample_rate: u32, tau_min: usize, tau_max: usize) -
     };
 
     let hz = sample_rate as f64 / refined;
-    if !(MIN_HZ..=MAX_HZ).contains(&hz) {
+    if !(min_hz..=max_hz).contains(&hz) {
         return None;
     }
     Some(69.0 + 12.0 * (hz / 440.0).log2())
@@ -151,6 +168,17 @@ mod tests {
                 (0.4 * (TAU * hz * t).sin() + 0.15 * (TAU * 2.0 * hz * t).sin()) as f32
             })
             .collect()
+    }
+
+    #[test]
+    fn bass_range_includes_low_b_and_preserves_silence() {
+        for (hz, midi) in [(30.8677, 23.0), (41.2034, 28.0), (110.0, 45.0)] {
+            let pitch = extract_bass(&sine_wave(hz, 0.5, 16_000), 16_000).unwrap();
+            let voiced: Vec<_> = pitch.frames.iter().flatten().copied().collect();
+            assert!(!voiced.is_empty());
+            assert!(voiced.iter().all(|v| (v - midi).abs() < 0.2), "{hz}: {voiced:?}");
+        }
+        assert!(extract_bass(&vec![0.0; 16_000], 16_000).is_none());
     }
 
     #[test]

@@ -1,0 +1,19 @@
+{
+  "model": "musicfm",
+  "inputShape": [
+    1,
+    128,
+    1000
+  ],
+  "outputShape": [
+    1,
+    250,
+    1024
+  ],
+  "cosine": 0.9999998807907104,
+  "maxAbsError": 2.47955322265625e-05,
+  "sha256": "fdd08c1d451c1a2bce65745a928029eb848f730a3a2a7db6ff3eb78716bc11c9",
+  "bytes": 782824005,
+  "torch": "2.15.0",
+  "onnxruntime": "1.32.0"
+}
