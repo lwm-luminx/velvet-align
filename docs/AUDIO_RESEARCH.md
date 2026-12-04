@@ -65,13 +65,15 @@ The 0.5 contour kept every YIN frame above a fixed RMS of 0.006. Demucs bleed in
 
 | Stage | Default |
 | --- | --- |
-| Relative vocal floor | frames quieter than the song's 90th percentile voiced RMS minus 30 dB are unvoiced (absolute 0.006 kept) |
-| Periodicity hysteresis | a run must reach YIN aperiodicity 0.20 somewhere; frames up to 0.30 continue it |
+| Relative vocal floor | frames quieter than the song's 90th percentile voiced RMS minus 40 dB are unvoiced (absolute 0.006 kept) |
+| Periodicity hysteresis | a run must reach YIN aperiodicity 0.22 somewhere; frames up to 0.35 continue it |
 | Lyric line gate | with line timing, only frames from 0.25 s before a line to 0.60 s after it |
 | Gap bridge | unvoiced gaps up to 2 frames (100 ms) filled when both sides are within 2 semitones |
 | Octave fold and median | frames 10+ semitones off the run median folded by octaves; 5-frame median within each run |
 | Minimum run | runs shorter than 3 frames (150 ms) dropped |
 
-Per-syllable notes (`--melody`) now read the cleaned contour instead of a second YIN, and a syllable gets a note only with at least 2 voiced frames covering 35% of it. Feature version is `.../yin-research/4`, the melody identifier `key-c-yin-original/3`, and voice stats `yin/2`, so resumed scans regenerate.
+Per-syllable notes (`--melody`) now read the cleaned contour instead of a second YIN, and a syllable gets a note when at least 20% of it is voiced. Feature version is `.../yin-research/4`, the melody identifier `key-c-yin-original/3`, and voice stats `yin/2`, so resumed scans regenerate.
 
 `cargo run --example pitch_stats -- old.json new.json` compares two timing files of the same song (off-lyric voiced frames, blips, in-lyric coverage, syllable notes, churn); `--reclean FILE...` estimates the line gate and run cleanup on existing files.
+
+First Mac bake-off (8 songs, 2026-12-04) with a 30 dB floor and 0.20/0.30 hysteresis removed every off-lyric frame and blip but kept only 75% of in-lyric frames and 88% of syllable notes (Be Our Guest 64%). Re-cleaning 353 existing files with the line gate and run cleanup alone kept 100.8% of in-lyric frames, so the losses came from the loudness and periodicity stages; they were loosened to 40 dB and 0.22/0.35.

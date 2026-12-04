@@ -5,10 +5,11 @@
 
 use crate::timing::{Line, MelodyKey, Pitch};
 
-/// A syllable gets a note only with at least this many voiced contour frames...
-const MIN_VOICED_FRAMES: usize = 2;
+/// A syllable gets a note only with at least this many voiced contour frames (the contour has no blips left, so
+/// one frame belongs to a real held run)...
+const MIN_VOICED_FRAMES: usize = 1;
 /// ...covering at least this share of the syllable's frames.
-const MIN_VOICED_SHARE: f64 = 0.35;
+const MIN_VOICED_SHARE: f64 = 0.2;
 
 const PITCH_NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 const KEY_NAMES: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];

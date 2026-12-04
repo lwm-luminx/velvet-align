@@ -140,12 +140,13 @@ pub fn row(name: &str, s: &PitchStats) -> String {
 /// How `new` compares with `old`, in the plan's targets.
 pub fn compare(old: &PitchStats, new: &PitchStats) -> String {
     let change = |a: f64, b: f64| if a > 0.0 { format!("{:+.0}%", 100.0 * (b - a) / a) } else { "n/a".into() };
+    let kept = |a: usize, b: usize| if a > 0 { format!("{:.1}%", 100.0 * b as f64 / a as f64) } else { "n/a".into() };
     format!(
-        "off-lyric frames {}  blips {}  in-lyric frames kept {:.1}%  syllable notes kept {:.1}%  churn {}",
+        "off-lyric frames {}  blips {}  in-lyric frames kept {}  syllable notes kept {}  churn {}",
         change(old.off_lyric_frames as f64, new.off_lyric_frames as f64),
         change(old.blips as f64, new.blips as f64),
-        100.0 * new.in_lyric_frames as f64 / old.in_lyric_frames.max(1) as f64,
-        100.0 * new.syllables_with_notes as f64 / old.syllables_with_notes.max(1) as f64,
+        kept(old.in_lyric_frames, new.in_lyric_frames),
+        kept(old.syllables_with_notes, new.syllables_with_notes),
         change(old.note_changes as f64, new.note_changes as f64)
     )
 }

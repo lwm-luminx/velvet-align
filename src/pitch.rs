@@ -50,10 +50,10 @@ pub struct PitchConfig {
 impl Default for PitchConfig {
     fn default() -> Self {
         PitchConfig {
-            relative_floor_db: 30.0,
+            relative_floor_db: 40.0,
             min_rms: MIN_RMS,
-            start_aperiodicity: 0.20,
-            continue_aperiodicity: 0.30,
+            start_aperiodicity: 0.22,
+            continue_aperiodicity: 0.35,
             line_lead: 0.25,
             line_tail: 0.60,
             max_gap_frames: 2,
@@ -442,11 +442,11 @@ mod tests {
 
     #[test]
     fn quiet_periodic_bleed_in_a_break_is_dropped() {
-        // A loud sung note, a break holding a periodic "guitar" 35 dB down (still over the absolute floor), the
+        // A loud sung note, a break holding a periodic "guitar" 41 dB down (just over the absolute floor), the
         // note again: 0.5 kept the bleed, the relative floor drops it.
         let r = 16_000;
         let mut audio = tone(220.0, 1.0, 0.9, r);
-        audio.extend(tone(330.0, 1.0, 0.9 * 10f64.powf(-35.0 / 20.0), r));
+        audio.extend(tone(330.0, 1.0, 0.9 * 10f64.powf(-41.0 / 20.0), r));
         audio.extend(tone(220.0, 1.0, 0.9, r));
         let raw = extract_raw(&audio, r).unwrap();
         let clean = extract(&audio, r).unwrap();
