@@ -66,6 +66,14 @@ fn public_domain_recordings_are_timed() {
                 let syllables = line["syllables"].as_array().unwrap();
                 assert!(syllables.windows(2).all(|w| w[0]["start"].as_f64() <= w[1]["start"].as_f64()));
             }
+            // The melody contour stays on the sung lines and holds no blips.
+            if let Some((pitch, timed)) = velvet_align::pitch_stats::parts(&document) {
+                let config = velvet_align::pitch::PitchConfig::default();
+                let stats = velvet_align::pitch_stats::measure(&pitch, &timed, &config);
+                eprintln!("{}", velvet_align::pitch_stats::row(&id, &stats));
+                assert!(stats.off_lyric_share() < 0.01, "{id}: {:.3} off-lyric", stats.off_lyric_share());
+                assert_eq!(stats.blips, 0, "{id}: blips");
+            }
             // The venue's own text file is the source, so the TTML copy is kept.
             assert!(files[0].with_extension("ttml").exists());
             if let Some(reference) = song["reference"]["line_starts"].as_array() {

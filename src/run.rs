@@ -50,7 +50,7 @@ pub fn model_name_with_melody(separate: bool, melody: bool) -> String {
         parts.push("cmudict".into());
     }
     if melody {
-        parts.push("key-c-yin-original/2".into());
+        parts.push("key-c-yin-original/3".into());
     }
     parts.join(" ")
 }

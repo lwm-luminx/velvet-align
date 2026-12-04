@@ -68,7 +68,7 @@ fn voice(pitch: Option<&Pitch>, separate: bool) -> Value {
     }
     let median = midi[midi.len() / 2];
     let hz = 440.0 * 2f64.powf((median - 69.0) / 12.0);
-    json!({"model": "yin/1", "source": if separate {"vocal-stem"} else {"mix"},
+    json!({"model": "yin/2", "source": if separate {"vocal-stem"} else {"mix"},
         "medianHz": hz, "medianMidi": median,
         "rangeSemitones": midi[(midi.len()-1)*9/10] - midi[(midi.len()-1)/10],
         "voicedFraction": midi.len() as f64 / pitch.frames.len().max(1) as f64,

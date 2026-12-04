@@ -1,20 +1,14 @@
-//! Experimental vocal pitch tracking (YIN), key detection (Krumhansl–Schmuckler), and Key of C transposition
-//! per forced-aligned syllable.
+//! Key detection (Krumhansl–Schmuckler) and Key of C transposition per forced-aligned syllable.
 //!
-//! Runs on the 16 kHz mono vocal stem (or mix when separation is off) that [`crate::models::OnnxAligner`] already
-//! decodes, using the syllable `[start, end]` windows from [`crate::timing::syllable_line`].
+//! Reads the cleaned vocal pitch contour from [`crate::pitch`] (the same one Velvet draws), using the syllable
+//! `[start, end]` windows from [`crate::timing::syllable_line`].
 
-use crate::timing::{Line, MelodyKey};
+use crate::timing::{Line, MelodyKey, Pitch};
 
-/// Frame window for YIN at 16 kHz (64 ms, covers down to ~65 Hz / C2).
-const WINDOW_SAMPLES: usize = 1024;
-/// YIN cumulative mean normalized difference threshold for voiced frames.
-const YIN_THRESHOLD: f64 = 0.15;
-/// Vocal fundamental frequency bounds in Hz (~D2 to ~C#6).
-const MIN_HZ: f64 = 75.0;
-const MAX_HZ: f64 = 1100.0;
-/// Minimum RMS energy for a frame to be considered voiced.
-const MIN_RMS: f64 = 0.008;
+/// A syllable gets a note only with at least this many voiced contour frames...
+const MIN_VOICED_FRAMES: usize = 2;
+/// ...covering at least this share of the syllable's frames.
+const MIN_VOICED_SHARE: f64 = 0.35;
 
 const PITCH_NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 const KEY_NAMES: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -33,85 +27,6 @@ pub fn midi_to_note(midi: u8) -> String {
     let pc = (midi % 12) as usize;
     let octave = (midi as i32 / 12) - 1;
     format!("{}{}", PITCH_NAMES[pc], octave)
-}
-
-/// Estimates per-frame F0 (as fractional MIDI) on `samples` at `sample_rate`, hopping every `frame_seconds`.
-pub fn f0_frames(samples: &[f32], sample_rate: u32, frame_seconds: f64) -> Vec<Option<f64>> {
-    if samples.len() < WINDOW_SAMPLES || sample_rate == 0 || frame_seconds <= 0.0 {
-        return vec![];
-    }
-    let hop = ((sample_rate as f64 * frame_seconds).round() as usize).max(1);
-    let tau_min = ((sample_rate as f64 / MAX_HZ).floor() as usize).max(2);
-    let tau_max = ((sample_rate as f64 / MIN_HZ).ceil() as usize).min(WINDOW_SAMPLES / 2);
-    if tau_max <= tau_min + 2 {
-        return vec![];
-    }
-
-    let mut out = Vec::with_capacity(samples.len() / hop + 1);
-    let mut diff = vec![0.0f64; tau_max + 1];
-    let mut cmndf = vec![0.0f64; tau_max + 1];
-
-    let mut pos = 0usize;
-    while pos + WINDOW_SAMPLES <= samples.len() {
-        let frame = &samples[pos..pos + WINDOW_SAMPLES];
-        let rms = (frame.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / WINDOW_SAMPLES as f64).sqrt();
-        if rms < MIN_RMS {
-            out.push(None);
-            pos += hop;
-            continue;
-        }
-
-        // YIN difference function d(tau)
-        let half = WINDOW_SAMPLES - tau_max;
-        for tau in 1..=tau_max {
-            let mut sum = 0.0f64;
-            for j in 0..half {
-                let d = frame[j] as f64 - frame[j + tau] as f64;
-                sum += d * d;
-            }
-            diff[tau] = sum;
-        }
-
-        // Cumulative mean normalized difference function
-        cmndf[0] = 1.0;
-        let mut running = 0.0f64;
-        for tau in 1..=tau_max {
-            running += diff[tau];
-            cmndf[tau] = if running > 0.0 { diff[tau] * tau as f64 / running } else { 1.0 };
-        }
-
-        // First dip below YIN_THRESHOLD, then local minimum
-        let mut best_tau = None;
-        let mut tau = tau_min;
-        while tau <= tau_max {
-            if cmndf[tau] < YIN_THRESHOLD {
-                while tau < tau_max && cmndf[tau + 1] < cmndf[tau] {
-                    tau += 1;
-                }
-                best_tau = Some(tau);
-                break;
-            }
-            tau += 1;
-        }
-
-        let midi = best_tau.and_then(|t| {
-            // Parabolic interpolation around t for sub-sample precision
-            let refined = if t > tau_min && t < tau_max {
-                let s0 = cmndf[t - 1];
-                let s1 = cmndf[t];
-                let s2 = cmndf[t + 1];
-                let denom = 2.0 * (2.0 * s1 - s2 - s0);
-                if denom.abs() > 1e-12 { t as f64 + (s2 - s0) / denom } else { t as f64 }
-            } else {
-                t as f64
-            };
-            let hz = sample_rate as f64 / refined;
-            if (MIN_HZ..=MAX_HZ).contains(&hz) { Some(hz_to_midi(hz)) } else { None }
-        });
-        out.push(midi);
-        pos += hop;
-    }
-    out
 }
 
 fn pearson(a: &[f64; 12], b: &[f64; 12], shift: usize) -> f64 {
@@ -199,19 +114,30 @@ pub fn detect_key(frames: &[Option<f64>], lines: &[Line], frame_seconds: f64) ->
     Some(MelodyKey { detected_key, transpose_semitones: shift, target_key: "C major".to_string() })
 }
 
-/// Annotates each syllable in `lines` with its Key of C `note` and `midi` pitch from `samples`.
-pub fn annotate_lines(lines: &mut [Line], samples: &[f32], sample_rate: u32, frame_seconds: f64) -> Option<MelodyKey> {
-    let frames = f0_frames(samples, sample_rate, frame_seconds);
-    let key = detect_key(&frames, lines, frame_seconds)?;
+/// Annotates each syllable in `lines` with its Key of C `note` and `midi` pitch from the cleaned contour. A syllable
+/// with too few voiced frames (a consonant, a breath, a stray frame) gets no note.
+pub fn annotate_lines(lines: &mut [Line], pitch: &Pitch) -> Option<MelodyKey> {
+    if pitch.rate <= 0.0 {
+        return None;
+    }
+    let frame_seconds = 1.0 / pitch.rate;
+    let frames = &pitch.frames;
+    let key = detect_key(frames, lines, frame_seconds)?;
     let shift = key.transpose_semitones as f64;
 
     for line in lines.iter_mut() {
         for syl in line.syllables.iter_mut() {
+            if frames.is_empty() || syl.end < syl.start {
+                continue;
+            }
             let first = (syl.start / frame_seconds).floor().max(0.0) as usize;
-            let last = (syl.end / frame_seconds).ceil().max(0.0) as usize;
-            let mut pitches: Vec<f64> =
-                (first..=last.min(frames.len().saturating_sub(1))).filter_map(|i| frames[i]).collect();
-            if pitches.is_empty() {
+            let last = ((syl.end / frame_seconds).ceil().max(0.0) as usize).min(frames.len() - 1);
+            if first > last {
+                continue;
+            }
+            let mut pitches: Vec<f64> = frames[first..=last].iter().flatten().copied().collect();
+            let total = last - first + 1;
+            if pitches.len() < MIN_VOICED_FRAMES || (pitches.len() as f64) < MIN_VOICED_SHARE * total as f64 {
                 continue;
             }
             pitches.sort_by(f64::total_cmp);
@@ -255,16 +181,15 @@ mod tests {
     }
 
     #[test]
-    fn yin_tracks_a4_and_c5() {
+    fn contour_tracks_a4_and_c5() {
         let sr = 16000;
-        let samples = synth_notes(&[(440.0, 0.3), (523.25, 0.3)], sr);
-        let frames = f0_frames(&samples, sr, 0.02);
-        let first_half: Vec<f64> = frames[2..12].iter().filter_map(|&x| x).collect();
-        let second_half: Vec<f64> = frames[17..26].iter().filter_map(|&x| x).collect();
-        assert!(!first_half.is_empty());
-        assert!(!second_half.is_empty());
-        assert!((first_half[first_half.len() / 2] - 69.0).abs() < 0.25);
-        assert!((second_half[second_half.len() / 2] - 72.0).abs() < 0.25);
+        let samples = synth_notes(&[(440.0, 0.4), (523.25, 0.4)], sr);
+        let frames = crate::pitch::extract(&samples, sr).expect("voiced").frames;
+        let first: Vec<f64> = frames[1..5].iter().flatten().copied().collect();
+        let second: Vec<f64> = frames[9..13].iter().flatten().copied().collect();
+        assert!(!first.is_empty() && !second.is_empty(), "{frames:?}");
+        assert!(first.iter().all(|m| (m - 69.0).abs() < 0.25), "{first:?}");
+        assert!(second.iter().all(|m| (m - 72.0).abs() < 0.25), "{second:?}");
     }
 
     #[test]
@@ -309,7 +234,9 @@ mod tests {
             .collect();
         let mut lines = vec![Line { digest: "d".into(), start: 0.0, end: t, syllables, flag: None }];
 
-        let key = annotate_lines(&mut lines, &samples, sr, 0.02).expect("detected key");
+        let pitch =
+            crate::pitch::extract_for_lines(&samples, sr, Some(&lines), &crate::pitch::PitchConfig::default()).unwrap();
+        let key = annotate_lines(&mut lines, &pitch).expect("detected key");
         assert_eq!(key.transpose_semitones, 1);
         assert_eq!(key.target_key, "C major");
         for syllable in &lines[0].syllables {

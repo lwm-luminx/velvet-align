@@ -622,7 +622,6 @@ impl Aligner for OnnxAligner {
                 }
             }
         };
-        let pitch = pitch::extract(&samples, SAMPLE_RATE);
         let characters = self.characters()?;
         let frame_seconds = characters.frame_seconds;
         let log_probs = characters.log_probs(&samples)?;
@@ -635,8 +634,12 @@ impl Aligner for OnnxAligner {
             frame_seconds,
         );
         let mut lines = run::timed_lines(&job.words, &aligned);
-        let melody_key =
-            if melody { crate::melody::annotate_lines(&mut lines, &samples, SAMPLE_RATE, frame_seconds) } else { None };
+        // Pitch after alignment, so the contour keeps only frames near the sung lines.
+        let pitch = pitch::extract_for_lines(&samples, SAMPLE_RATE, Some(&lines), &pitch::PitchConfig::default());
+        let melody_key = match (melody, pitch.as_ref()) {
+            (true, Some(pitch)) => crate::melody::annotate_lines(&mut lines, pitch),
+            _ => None,
+        };
         Ok((lines, pitch, melody_key))
     }
 }
