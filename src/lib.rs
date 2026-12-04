@@ -22,6 +22,7 @@ pub mod melody;
 pub mod models;
 pub mod musicbrainz;
 pub mod pitch;
+pub mod pitch_stats;
 pub mod proxy;
 pub mod redo;
 pub mod run;

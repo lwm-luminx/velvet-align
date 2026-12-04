@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: &str = "velvet-features/1";
-pub const MODEL: &str = "velvet-native/spectral-flux-ebur128-yin-research/3";
+pub const MODEL: &str = "velvet-native/spectral-flux-ebur128-yin-research/4";
 
 pub fn sound_model_id(name: &str) -> Option<&'static str> {
     match name {
