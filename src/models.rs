@@ -123,6 +123,7 @@ impl Characters {
         let mut start = 0;
         let mut first = true;
         while start < samples.len().max(1) {
+            crate::run::check_stop()?;
             let piece = &samples[start..(start + step).min(samples.len())];
             start += step;
             if piece.len() < SAMPLE_RATE as usize / 10 {
@@ -409,6 +410,7 @@ impl Demucs {
         let mut sum = vec![0f32; length];
         let mut offset = 0;
         while offset < length {
+            crate::run::check_stop()?;
             let chunk = segment.min(length - offset);
             // TensorChunk.padded: centred on the chunk, zeros outside the track.
             let delta = segment - chunk;

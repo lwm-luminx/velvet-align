@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -22,6 +23,32 @@ pub const NO_AUDIO: &str = "no audio";
 pub const FAILED: &str = "failed";
 /// Words asked of AudienceKit through Velvet Display, not here yet.
 pub const REQUESTED: &str = "words asked for";
+/// Stopped part way by [`request_stop`] (Velvet Display started playing): not failed, timed on the next run.
+pub const STOPPED: &str = "stopped";
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Asks the run in progress to stop as soon as it can: between songs, and between the Demucs and wav2vec2 pieces of
+/// the song it's on (a few seconds at most). Velvet Display asks when it starts playing music, so timing never takes
+/// the CPU from the room (Rick 2026-12-07). Nothing about the song it was on is written; the next run times it.
+pub fn request_stop() {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// Whether a stop was asked for since the run began.
+pub fn stopping() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+/// A new run starts unstopped.
+pub fn clear_stop() {
+    STOP.store(false, Ordering::SeqCst);
+}
+
+/// An error that ends the song when a stop was asked for; check it between expensive steps.
+pub fn check_stop() -> Result<(), String> {
+    if stopping() { Err(STOPPED.into()) } else { Ok(()) }
+}
 
 pub const SEPARATOR: &str = "htdemucs";
 pub const ACOUSTIC_MODEL: &str = "wav2vec2-large-robust-ft-libri-960h";
@@ -456,6 +483,9 @@ pub fn write_with_stems(
     ))
 }
 
+/// `run_batch`'s answer when [`request_stop`] ended it early.
+pub const STOPPED_CODE: i32 = 3;
+
 /// The progress hook: (number, total, song, outcome when it's done).
 pub type Progress<'a> = &'a mut dyn FnMut(usize, usize, &str, Option<&str>);
 
@@ -573,6 +603,9 @@ pub fn run_batch(
             }
         })()
         .unwrap_or_else(|error| {
+            if stopping() {
+                return STOPPED.into();
+            }
             // One bad file mustn't stop the night's set.
             eprintln!("[{number}/{total}] {name}: {error}");
             FAILED.into()
@@ -587,6 +620,9 @@ pub fn run_batch(
     };
 
     for (i, song) in songs.iter().enumerate() {
+        if stopping() {
+            break;
+        }
         let outcome = one(session, &mut library, i + 1, song, songs.len(), &mut progress);
         if outcome == REQUESTED {
             requested.push(song.clone());
@@ -594,11 +630,18 @@ pub fn run_batch(
             results.entry(outcome).or_default().push(batch::song_label(song));
         }
     }
+    if stopping() {
+        eprintln!("Stopped: Velvet Display is playing. The rest are timed on the next run.");
+        return Ok(STOPPED_CODE);
+    }
     if !requested.is_empty() && !session.options.dry_run {
         // Velvet Display answers the requests while it runs; then the songs whose words came are timed.
         eprintln!("Waiting for AudienceKit's words for {} songs, through Velvet Display…", requested.len());
         session.proxy.wait(Duration::from_secs(60 + 3 * requested.len() as u64));
         for (i, song) in requested.iter().enumerate() {
+            if stopping() {
+                return Ok(STOPPED_CODE);
+            }
             let outcome = one(session, &mut library, i + 1, song, requested.len(), &mut progress);
             results.entry(outcome).or_default().push(batch::song_label(song));
         }
