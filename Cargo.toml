@@ -1,6 +1,6 @@
 [package]
 name = "velvet-align"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Syllable timing for sung lyrics from audio you own, on your own Mac: Demucs vocal stem, wav2vec2 CTC forced alignment"

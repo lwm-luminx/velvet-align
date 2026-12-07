@@ -196,6 +196,7 @@ pub fn time_folder(request: &Map<String, Value>, progress: Option<run::Progress>
     let playlist = string(request, "playlist").map(PathBuf::from);
     let missing = string(request, "missing").map(PathBuf::from);
     let mut session = Session::new(options.clone());
+    run::clear_stop();
     let result = with_models(&options, |aligner| {
         run::run_batch(&mut session, aligner, Path::new(&folder), playlist.as_deref(), missing.as_deref(), progress)
     });
@@ -284,6 +285,15 @@ pub unsafe extern "C" fn velvet_align_time_folder(
         },
         failed,
     )
+}
+
+/// Asks the `velvet_align_time_folder` call in progress (on another thread) to stop soon: before the next song, or
+/// part way through the one it's on, between pieces of Demucs or wav2vec2 work. That call then answers `{"code": 3}`
+/// and the songs it didn't get to are timed by the next call. A stop asked for with no call running is dropped when
+/// the next call starts.
+#[unsafe(no_mangle)]
+pub extern "C" fn velvet_align_stop() {
+    run::request_stop();
 }
 
 /// This library's version, a static string (not to be freed).
