@@ -70,6 +70,27 @@ velvet-align --audio "Defying Gravity.m4a" --title "Defying Gravity" --artist "I
 - **Identity.** Read from the file's tags (ISRC, MusicBrainz recording ID, barcode), plus the Chromaprint fingerprint. With the `mirror` feature, pass `--musicbrainz-dsn` to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.
 - **Works.** Medleys and covers can be given with `--work "title=Bring Him Home,kind=medley,start=0,end=105"`. Repeat it for each work. A mashup (overlapping works) is shown with attribution only.
 
+## Fingerprint a file
+
+velvet-align has Chromaprint's fingerprint built in (a Rust port of its MIT-licensed parts, see
+[ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md)), so any project can fingerprint audio without `fpcalc`: from the command
+line, from Rust (`velvet_align::chromaprint`), or from C, Swift or anything with a C FFI (`velvet_align_fingerprint`).
+
+```sh
+velvet-align --fingerprint Song.flac              # {"fingerprint": [...], "compressed": "AQAA...", "duration": 215.3}
+velvet-align --fingerprint Song.flac --length 0   # the whole file, for a timeline
+```
+
+```rust
+let mut printer = velvet_align::chromaprint::Chromaprint::new();
+printer.consume(&samples_11025_hz_mono_i16);
+let compressed = printer.compressed(); // what fpcalc prints and AcoustID takes
+```
+
+The raw values match `fpcalc -raw` bit for bit on the same 11025 Hz samples; from a file, velvet-align resamples with
+its own resampler (Chromaprint's is LGPL and isn't ported), so a few bits can differ, as between two encodings of one
+recording. Compare with `velvet_align::identity::similarity`.
+
 ## A night's set
 
 `--folder` times every audio file in a folder and its subfolders, one after another, loading the models once. Songs already timed with the same words and model are skipped, so the Mac can run it again as files arrive.
@@ -143,6 +164,7 @@ velvet_align_free_string(answer);
 
 - `velvet_align_time_song`: one song. The words can be a file (`lyricsFile`) or the lines themselves (`lines`, with `times` for line timing), so an app can hand over words it already has. The answer carries the timing document.
 - `velvet_align_time_folder`: a folder or a playlist, with a progress callback as each song starts and ends.
+- `velvet_align_fingerprint`: a file's Chromaprint fingerprint (`{"audio": path, "seconds"?: 120}` to the raw sub-fingerprints, the compressed form `fpcalc` prints, and the duration), computed in process, for a sandboxed app that can't run `fpcalc`. It doesn't wait for timing running on another thread.
 - The models are loaded on the first song and kept for the next. Every string returned is freed with `velvet_align_free_string`.
 
 Link `libvelvet_align.a` (with the system libraries `cargo rustc --release --lib --crate-type staticlib -- --print native-static-libs` lists), and ship `libonnxruntime.dylib` in the app's `Frameworks`. A sandboxed app needs read access to the audio and models and write access to the Timing folder; it reaches MusicBrainz only with the network client entitlement (or pass `noMusicbrainz`).
@@ -155,6 +177,8 @@ The file keeps times and line digests, never the words. Velvet Display joins the
 
 ## Third-party licenses
 
+Every project velvet-align ports code from, every model it runs and the data it reads are credited in [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md); the notices of the code it ports are in [LICENSE](LICENSE).
+
 velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust dependencies are all permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 for webpki-roots' certificate list) except these:
 
 | Component | Used for | License |
@@ -164,6 +188,7 @@ velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust 
 | Demucs `htdemucs` weights (downloaded, not bundled) | the vocal stem | MIT |
 | `facebook/wav2vec2-large-robust-ft-libri-960h` weights (downloaded, not bundled) | letter probabilities | Apache-2.0 |
 | Chromaprint `fpcalc` (Homebrew, run as a separate program) | the recording's fingerprint | LGPL-2.1 |
+| Chromaprint's MIT-licensed parts (chroma, filters, classifiers, compressor), ported to Rust in `src/chromaprint.rs` | the in-process fingerprint (`velvet_align_fingerprint`) | MIT, Copyright (C) 2010-2016 Lukas Lalinsky (notice in `LICENSE`); its LGPL resampler is not ported |
 | CMUdict dictionary file (optional, `--cmudict`) | syllable counts | BSD-2-Clause |
 | PyTorch, transformers, Demucs (only to export the models, `archive/python`) | making the ONNX files | BSD-style, Apache-2.0, MIT |
 

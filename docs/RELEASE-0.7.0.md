@@ -1,0 +1,9 @@
+# velvet-align 0.7.0
+
+- Chromaprint's fingerprint in Rust (`src/chromaprint.rs`): a port of Chromaprint's MIT-licensed parts (chroma, chroma filter and normalizer, integral image, `TEST2` filters and classifiers, compressor). It matches `fpcalc -raw` (Chromaprint 1.5.1) bit for bit on 11025 Hz input. Chromaprint's LGPL resampler isn't ported; files are resampled with velvet-align's own resampler, so a file's fingerprint can differ from `fpcalc`'s in a few bits.
+- `velvet_align_fingerprint(request)` (C library): `{"audio": path, "seconds"?: 120}` to `{"fingerprint": [...], "compressed": "...", "duration": ...}`. Velvet Display fingerprints songs with it in place of the Swift port that used to live in the AudienceKit SDK (Rick 2026-12-10: the port comes in via velvet-align, which carries Chromaprint's notice in its LICENSE).
+- Any project can use it (Rick 2026-12-10: velvet-align is the open source home for this): `velvet-align --fingerprint Song.flac [--length 0]` prints the JSON, Rust callers use `velvet_align::chromaprint`, C/Swift callers `velvet_align_fingerprint`.
+- ACKNOWLEDGEMENTS.md credits everything velvet-align builds on: the code it ports (Chromaprint, torchaudio's resampler, Demucs's spectrogram), the models, the methods and the data. LICENSE now carries the notices of all three ported projects (torchaudio BSD-2-Clause and Demucs MIT were missing).
+- Chromaprint's MIT notice (Copyright (C) 2010-2016 Lukas Lalinsky) is in `LICENSE`, so it ships wherever velvet-align's license does (the crate, and Contents/Resources/Licenses/velvet-align in the apps).
+- Timing still runs `fpcalc` when it's on the PATH, so timing file names (keyed by fingerprint when a song has no MusicBrainz ID or ISRC) don't change.
+- Includes 0.6.1 (`velvet_align_stop`), which was never published on its own.

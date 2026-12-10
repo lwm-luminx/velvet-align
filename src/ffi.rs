@@ -287,6 +287,45 @@ pub unsafe extern "C" fn velvet_align_time_folder(
     )
 }
 
+/// A file's Chromaprint fingerprint (see [`crate::chromaprint`]). Request: `{"audio": path, "seconds"?: number}`,
+/// the first `seconds` (default 120, as `fpcalc`; 0 for the whole file). Answer: `{"fingerprint": [raw
+/// sub-fingerprints], "compressed": what fpcalc prints, "duration": the whole file in seconds}` or `{"error"}`.
+pub fn fingerprint(request: &Map<String, Value>) -> Value {
+    let Some(audio) = string(request, "audio") else { return json!({"error": "no audio"}) };
+    let seconds = match request.get("seconds").and_then(Value::as_f64) {
+        Some(s) if s <= 0.0 => None,
+        Some(s) => Some(s),
+        None => Some(120.0),
+    };
+    #[cfg(feature = "models")]
+    {
+        match crate::chromaprint::fingerprint_file(Path::new(&audio), seconds) {
+            Ok((raw, duration)) => json!({
+                "fingerprint": raw,
+                "compressed": crate::chromaprint::compress(&raw, crate::chromaprint::ALGORITHM),
+                "duration": duration,
+            }),
+            Err(error) => json!({"error": error}),
+        }
+    }
+    #[cfg(not(feature = "models"))]
+    {
+        let _ = (audio, seconds);
+        json!({"error": "this velvet-align was built without audio decoding (the models feature)"})
+    }
+}
+
+/// Fingerprints an audio file from a JSON request (see `fingerprint`); a JSON answer to free with
+/// `velvet_align_free_string`. It doesn't wait for a song or folder being timed on another thread.
+///
+/// # Safety
+/// `request` is NULL or a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velvet_align_fingerprint(request: *const c_char) -> *mut c_char {
+    let failed = |error: String| json!({"error": error});
+    guarded(|| parse(request).map_or_else(failed, |r| fingerprint(&r)), failed)
+}
+
 /// Asks the `velvet_align_time_folder` call in progress (on another thread) to stop soon: before the next song, or
 /// part way through the one it's on, between pieces of Demucs or wav2vec2 work. That call then answers `{"code": 3}`
 /// and the songs it didn't get to are timed by the next call. A stop asked for with no call running is dropped when
