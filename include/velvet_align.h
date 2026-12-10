@@ -30,6 +30,12 @@ char *velvet_align_time_song(const char *request_json);
  * "noMusicbrainz", "musicbrainzServer", "cmudict" (a CMUdict file). */
 char *velvet_align_time_folder(const char *request_json, velvet_align_progress progress, void *context);
 
+/* A file's Chromaprint fingerprint (Chromaprint's MIT-licensed parts, ported; Copyright (C) 2010-2016 Lukas Lalinsky).
+ * Request: {"audio": path, "seconds"?: number (default 120, 0 for the whole file)}. Answer: {"fingerprint": [raw
+ * sub-fingerprints, about eight a second], "compressed": what fpcalc prints and AcoustID takes, "duration": the whole
+ * file in seconds} or {"error"}. Safe to call while a song or folder is being timed on another thread. */
+char *velvet_align_fingerprint(const char *request_json);
+
 /* Asks the velvet_align_time_folder call running on another thread to stop soon (between songs, or between Demucs
  * and wav2vec2 pieces of the song it's on); it then answers {"code": 3}. Velvet Display calls it when it starts
  * playing music. A stop with no call running is dropped when the next call starts. */

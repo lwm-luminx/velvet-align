@@ -2,7 +2,7 @@
 //!
 //! The pieces, from the bottom up: lyric text and its digests ([`text`]), CTC forced alignment ([`ctc`], [`align`]),
 //! the Velvet JSON timing file ([`timing`]), where the words come from ([`lyrics`], [`proxy`]), who the recording is
-//! ([`identity`], [`musicbrainz`]), a night's set or a library ([`batch`], [`library`], [`redo`]), the run that ties
+//! ([`identity`], [`chromaprint`], [`musicbrainz`]), a night's set or a library ([`batch`], [`library`], [`redo`]), the run that ties
 //! them together ([`run`]), the models ([`models`], with the `models` feature), the background agent Velvet Display
 //! hands folders to ([`agent`]), and the C library for Velvet Display and Arbiter ([`ffi`]).
 
@@ -10,6 +10,7 @@ pub mod agent;
 pub mod align;
 pub mod audio;
 pub mod batch;
+pub mod chromaprint;
 pub mod ctc;
 pub mod download;
 pub mod features;

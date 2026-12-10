@@ -7,6 +7,10 @@
 //! folder (`--playlist`, a CSV or JSON track list), skipping songs already timed:
 //!
 //!     velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv"
+//!
+//! A file's Chromaprint fingerprint, without `fpcalc`:
+//!
+//!     velvet-align --fingerprint "Song.flac"
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,7 +27,7 @@ use velvet_align::{agent, text};
     about = "Times a song's lyrics syllable by syllable from an audio file the venue owns, on this Mac."
 )]
 #[command(group(ArgGroup::new("source").required(true)
-    .args(["audio", "folder", "watch", "install_agent", "uninstall_agent"])))]
+    .args(["audio", "folder", "watch", "install_agent", "uninstall_agent", "fingerprint"])))]
 struct Args {
     /// the song, from a file the venue owns
     #[arg(long)]
@@ -41,6 +45,13 @@ struct Args {
     /// stop and remove that launchd agent
     #[arg(long)]
     uninstall_agent: bool,
+    /// print this audio file's Chromaprint fingerprint as JSON (raw sub-fingerprints, the compressed form fpcalc
+    /// prints, and the duration), made in process: no fpcalc needed
+    #[arg(long)]
+    fingerprint: Option<PathBuf>,
+    /// with --fingerprint: seconds from the start to fingerprint (0 for the whole file)
+    #[arg(long, default_value_t = 120.0)]
+    length: f64,
     /// with --folder: only this playlist's tracks, in its order, matched to the folder's files; a CSV (Exportify's
     /// columns) or JSON track list with Spotify IDs, titles, artists, ISRCs
     #[arg(long)]
@@ -211,6 +222,17 @@ fn main() -> ExitCode {
 }
 
 fn run_cli(args: &Args) -> Result<i32, String> {
+    if let Some(path) = &args.fingerprint {
+        let mut request = serde_json::Map::new();
+        request.insert("audio".into(), path.to_string_lossy().into_owned().into());
+        request.insert("seconds".into(), args.length.into());
+        let answer = velvet_align::ffi::fingerprint(&request);
+        if let Some(error) = answer.get("error").and_then(serde_json::Value::as_str) {
+            return Err(error.to_string());
+        }
+        println!("{answer}");
+        return Ok(0);
+    }
     if args.uninstall_agent {
         agent::uninstall();
         println!("Stopped and removed the background aligner.");
