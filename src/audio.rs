@@ -85,24 +85,35 @@ fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
-/// torchaudio.functional.resample with its defaults: `lowpass_filter_width=6`, `rolloff=0.99`,
-/// `resampling_method="sinc_interp_hann"`.
-pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == 0 || to == 0 || input.is_empty() {
-        return Vec::new();
+struct SincKernel {
+    orig: usize,
+    new: usize,
+    width: usize,
+    taps: usize,
+    /// Flat row-major `[phase * taps + k]` for contiguous cache access and auto-vectorization.
+    weights: Vec<f32>,
+}
+
+fn sinc_kernel(from: u32, to: u32) -> std::sync::Arc<SincKernel> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type KernelCache = Mutex<HashMap<(u32, u32), Arc<SincKernel>>>;
+    static CACHE: OnceLock<KernelCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&(from, to)) {
+        return Arc::clone(hit);
     }
-    if from == to {
-        return input.to_vec();
-    }
+
     let g = gcd(from as u64, to as u64);
     let (orig, new) = ((from as u64 / g) as usize, (to as u64 / g) as usize);
     let zeros = 6.0f64;
     let base = orig.min(new) as f64 * 0.99;
     let width = (zeros * orig as f64 / base).ceil() as usize;
     let taps = 2 * width + orig;
-    // kernel[phase][k]: torchaudio's _get_sinc_resample_kernel.
-    let mut kernel = vec![vec![0f32; taps]; new];
-    for (phase, row) in kernel.iter_mut().enumerate() {
+    let mut weights = vec![0f32; new * taps];
+    for phase in 0..new {
+        let row = &mut weights[phase * taps..(phase + 1) * taps];
         for (k, value) in row.iter_mut().enumerate() {
             let idx = (k as f64 - width as f64) / orig as f64;
             let mut t = (-(phase as f64) / new as f64 + idx) * base;
@@ -113,20 +124,38 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
             *value = (sinc * window * base / orig as f64) as f32;
         }
     }
+
+    let kernel = Arc::new(SincKernel { orig, new, width, taps, weights });
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert((from, to), Arc::clone(&kernel));
+    kernel
+}
+
+/// torchaudio.functional.resample with its defaults: `lowpass_filter_width=6`, `rolloff=0.99`,
+/// `resampling_method="sinc_interp_hann"`.
+pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == 0 || to == 0 || input.is_empty() {
+        return Vec::new();
+    }
+    if from == to {
+        return input.to_vec();
+    }
+    let k = sinc_kernel(from, to);
     let length = input.len();
-    let mut padded = vec![0f32; width];
+    let mut padded = Vec::with_capacity(k.width + length + k.width + k.orig);
+    padded.resize(k.width, 0f32);
     padded.extend_from_slice(input);
-    padded.extend(std::iter::repeat_n(0f32, width + orig));
-    let frames = (padded.len() - taps) / orig + 1;
-    let target = (new * length).div_ceil(orig);
-    let mut out = Vec::with_capacity(frames * new);
+    padded.resize(padded.len() + k.width + k.orig, 0f32);
+    let frames = (padded.len() - k.taps) / k.orig + 1;
+    let target = (k.new * length).div_ceil(k.orig);
+    let mut out = Vec::with_capacity(target);
     'outer: for j in 0..frames {
-        let window = &padded[j * orig..j * orig + taps];
-        for row in &kernel {
+        let window = &padded[j * k.orig..j * k.orig + k.taps];
+        for phase in 0..k.new {
             if out.len() == target {
                 break 'outer;
             }
-            out.push(window.iter().zip(row).map(|(x, k)| x * k).sum());
+            let row = &k.weights[phase * k.taps..(phase + 1) * k.taps];
+            out.push(window.iter().zip(row).map(|(x, w)| x * w).sum());
         }
     }
     out

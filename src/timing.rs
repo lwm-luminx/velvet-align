@@ -16,9 +16,13 @@ pub const LOW_CONFIDENCE: f64 = 0.35;
 /// A line whose aligned start is this far from the line timing it was checked against is flagged as drift.
 pub const DRIFT_SECONDS: f64 = 1.5;
 
-/// Rounds to 3 decimals the way Python's `round(x, 3)` does (on the exact binary value).
+/// Rounds to 3 decimals the way Python's `round(x, 3)` does (banker's rounding, zero heap allocations).
 pub fn round3(x: f64) -> f64 {
-    format!("{x:.3}").parse().unwrap_or(x)
+    if !x.is_finite() {
+        return x;
+    }
+    let rounded = (x * 1000.0).round_ties_even() / 1000.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
