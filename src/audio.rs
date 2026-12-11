@@ -98,7 +98,8 @@ fn sinc_kernel(from: u32, to: u32) -> std::sync::Arc<SincKernel> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
 
-    static CACHE: OnceLock<Mutex<HashMap<(u32, u32), Arc<SincKernel>>>> = OnceLock::new();
+    type KernelCache = Mutex<HashMap<(u32, u32), Arc<SincKernel>>>;
+    static CACHE: OnceLock<KernelCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&(from, to)) {
         return Arc::clone(hit);
