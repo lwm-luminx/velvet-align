@@ -202,6 +202,15 @@ velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust 
 
 The Python tool's GPL extras (mutagen for tags, the cmudict package) are gone: tags are read with lofty (MIT/Apache-2.0), and CMUdict is read from its dictionary file. `cargo license` lists every dependency. The AcoustID web service is free only for non-commercial use, so velvet-align never calls it. MusicBrainz data is CC0 (core data).
 
+## More open source from Love Wins Media
+
+- **[diverse_shuffle](https://github.com/lwm-luminx/diverse_shuffle)** ([docs](https://lwm-luminx.github.io/diverse_shuffle/)): a seeded, rule-based diverse shuffle for playlists and lists, in Rust with a pure-Ruby twin.
+- **[retcon](https://github.com/lwm-luminx/retcon)** ([docs](https://lwm-luminx.github.io/retcon/)): VCS-style field-level history, proposals and targeted reverts for Active Record on PostgreSQL.
+- **[graph_query](https://github.com/lwm-luminx/graph_query)** ([docs](https://lwm-luminx.github.io/graph_query/)): graph traversals and Cypher queries for Active Record on PostgreSQL, on recursive CTEs.
+- **[Garage RAG](https://github.com/lwm-luminx/garage-rag)** ([garagerag.app](https://garagerag.app/)): local-first personal RAG with an MCP server.
+
+Every project and its docs: <https://lwm-luminx.github.io/>. Built alongside [AudienceKit](https://audiencekit.com/open-source/).
+
 ## Contributing
 
 Issues and pull requests are welcome. Please keep copyrighted lyrics and audio out of issues, tests and fixtures: use made-up lines, or add a public domain song to `tests/public_domain/songs.json` by its source.
