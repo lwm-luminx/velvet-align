@@ -14,3 +14,4 @@ tests/public_domain/.cache/
 /model-files
 /models/publish/
 /models/*.onnx
+/site/
