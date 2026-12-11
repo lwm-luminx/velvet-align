@@ -21,6 +21,7 @@ path = "src/main.rs"
 
 [[example]]
 name = "model_pipeline"
+path = "examples/model_pipeline.rs"
 required-features = ["models"]
 
 [[example]]
