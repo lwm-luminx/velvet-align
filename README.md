@@ -1,5 +1,11 @@
 # velvet-align
 
+[![CI](https://github.com/lwm-luminx/velvet-align/actions/workflows/ci.yml/badge.svg)](https://github.com/lwm-luminx/velvet-align/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/velvet-align.svg)](https://crates.io/crates/velvet-align)
+[![docs.rs](https://docs.rs/velvet-align/badge.svg)](https://docs.rs/velvet-align)
+[![Guide](https://img.shields.io/badge/guide-lwm--luminx.github.io-0f766e)](https://lwm-luminx.github.io/velvet-align/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Times a song's lyrics syllable by syllable for [Velvet Display](https://audiencekit.com)'s sing-along captions. It runs on the venue's own Mac, using an audio file of the song that the venue owns. Nothing runs on a server, and no audio leaves the Mac.
 
 velvet-align is open source under the [MIT license](LICENSE). It is made by Love Wins Media, Inc. for AudienceKit, and its output format (`velvet-syllables/1`, below) is plain JSON that other players can read too.
