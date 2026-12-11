@@ -22,13 +22,24 @@ typedef void (*velvet_align_progress)(void *context, size_t number, size_t total
 char *velvet_align_time_song(const char *request_json);
 
 /* A folder of audio files, or a playlist's tracks found there. Request: {"folder": path, "playlist"?: path,
- * "missing"?: csv path, "dryRun"?: bool, plus the settings below}. Answer: {"code": 0 | 1 (some failed) | 2,
- * "error"?}.
+ * "missing"?: csv path, "dryRun"?: bool, plus the settings below}. Answer: {"code": 0 | 1 (some failed) | 2 |
+ * 3 (stopped by velvet_align_stop), "error"?}.
  *
  * Settings: "out" (the Timing folder), "models" (the models folder), "device" ("auto" | "cpu" | "coreml"; auto runs
  * on the CPU), "separate" (default true), "force", "lyricsFolder", "musixmatchKey", "noAudiencekit",
  * "noMusicbrainz", "musicbrainzServer", "cmudict" (a CMUdict file). */
 char *velvet_align_time_folder(const char *request_json, velvet_align_progress progress, void *context);
+
+/* A file's Chromaprint fingerprint (Chromaprint's MIT-licensed parts, ported; Copyright (C) 2010-2016 Lukas Lalinsky).
+ * Request: {"audio": path, "seconds"?: number (default 120, 0 for the whole file)}. Answer: {"fingerprint": [raw
+ * sub-fingerprints, about eight a second], "compressed": what fpcalc prints and AcoustID takes, "duration": the whole
+ * file in seconds} or {"error"}. Safe to call while a song or folder is being timed on another thread. */
+char *velvet_align_fingerprint(const char *request_json);
+
+/* Asks the velvet_align_time_folder call running on another thread to stop soon (between songs, or between Demucs
+ * and wav2vec2 pieces of the song it's on); it then answers {"code": 3}. Velvet Display calls it when it starts
+ * playing music. A stop with no call running is dropped when the next call starts. */
+void velvet_align_stop(void);
 
 /* The library's version; static, not freed. */
 const char *velvet_align_version(void);

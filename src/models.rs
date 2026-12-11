@@ -3,7 +3,7 @@
 //! (`facebook/wav2vec2-large-robust-ft-libri-960h`) for per-frame letter probabilities. No Python.
 //!
 //! The models folder holds what [`crate::download`] fetches from Hugging Face the first time (or what
-//! `archive/python/export_onnx.py` writes from the original PyTorch models):
+//! `models/export_onnx.py` writes from the original PyTorch models):
 //!
 //! - `wav2vec2.onnx` (`input_values` [1, samples] -> `logits` [1, frames, vocabulary]; the JSON's `input` and
 //!   `output` rename them) and `wav2vec2.json` (`{"vocabulary": {"<pad>": 0, "|": 4, "E": 5, ...},
@@ -26,8 +26,10 @@ use serde_json::Value;
 use crate::align::{self, Tokens};
 use crate::audio::{self, Audio};
 use crate::ctc::LogProbs;
+use crate::pitch;
+use crate::rhythm;
 use crate::run::{self, Aligner, Job};
-use crate::timing::Line;
+use crate::timing::{Line, Pitch, Rhythm};
 
 pub const SAMPLE_RATE: u32 = 16000;
 pub const CHUNK_SECONDS: usize = 30;
@@ -43,53 +45,15 @@ pub fn models_folder(given: Option<&Path>) -> PathBuf {
     dirs::data_dir().unwrap_or_default().join("velvet-align").join("models")
 }
 
-/// Where ONNX Runtime's library is: `ORT_DYLIB_PATH`, beside this program (an app's Frameworks), Homebrew's.
-pub fn onnxruntime_candidates() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = vec![];
-    if let Some(p) = std::env::var_os("ORT_DYLIB_PATH") {
-        out.push(p.into());
-    }
-    let names: &[&str] = if cfg!(target_os = "macos") {
-        &["libonnxruntime.dylib"]
-    } else if cfg!(windows) {
-        &["onnxruntime.dll"]
-    } else {
-        &["libonnxruntime.so", "libonnxruntime.so.1"]
-    };
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        for name in names {
-            out.push(dir.join(name));
-            out.push(dir.join("../Frameworks").join(name));
-            out.push(dir.join("../lib").join(name));
-        }
-    }
-    for dir in ["/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"] {
-        for name in names {
-            out.push(Path::new(dir).join(name));
-        }
-    }
-    out
-}
-
 static RUNTIME: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
 
 fn runtime() -> Result<ort::environment::Environment, String> {
-    RUNTIME
-        .get_or_init(|| {
-            let path = onnxruntime_candidates().into_iter().find(|p| p.is_file()).ok_or_else(|| {
-                "No ONNX Runtime library: brew install onnxruntime, or set ORT_DYLIB_PATH".to_string()
-            })?;
-            let builder = ort::init_from(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            builder.with_name("velvet-align").build().map_err(|e| e.to_string())
-        })
-        .clone()
+    RUNTIME.get_or_init(|| ort::init().with_name("velvet-align").build().map_err(|e| e.to_string())).clone()
 }
 
 /// Core ML only when asked for (`device` "coreml") and only for wav2vec2: on an M3 it gave Demucs a silent vocal stem,
 /// moved wav2vec2's first lines by seconds and ran slower than the CPU. "auto" and "cpu" both run on the CPU.
-fn session(path: &Path, device: &str, core_ml_ok: bool) -> Result<Session, String> {
+pub(crate) fn session(path: &Path, device: &str, core_ml_ok: bool) -> Result<Session, String> {
     let environment = runtime()?;
     if !path.is_file() {
         return Err(format!("No model at {}: see the README's Models section", path.display()));
@@ -159,6 +123,7 @@ impl Characters {
         let mut start = 0;
         let mut first = true;
         while start < samples.len().max(1) {
+            crate::run::check_stop()?;
             let piece = &samples[start..(start + step).min(samples.len())];
             start += step;
             if piece.len() < SAMPLE_RATE as usize / 10 {
@@ -367,9 +332,9 @@ impl Demucs {
         })
     }
 
-    /// One segment (exactly `segment_length` samples a channel) through the network: the chosen source's two
-    /// channels.
-    fn segment(&mut self, mix: &[Vec<f32>; 2], source: usize) -> Result<[Vec<f32>; 2], String> {
+    /// One segment (exactly `segment_length` samples a channel) through the network: each chosen source's two
+    /// channels, in the order asked. The network gives every source in the one run, so asking for two costs one run.
+    fn segment(&mut self, mix: &[Vec<f32>; 2], sources: &[usize]) -> Result<Vec<[Vec<f32>; 2]>, String> {
         let length = self.segment_length;
         let wave: Vec<f32> = mix.iter().flatten().copied().collect();
         let mix_tensor = Tensor::from_array(([1usize, 2, length], wave)).map_err(|e| e.to_string())?;
@@ -378,8 +343,9 @@ impl Demucs {
             let outputs =
                 self.session.run(ort::inputs![self.input.as_str() => mix_tensor]).map_err(|e| e.to_string())?;
             let (_, stems) = outputs[self.output.as_str()].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-            let channel = |ch: usize| stems[(source * 2 + ch) * length..(source * 2 + ch + 1) * length].to_vec();
-            return Ok([channel(0), channel(1)]);
+            let channel =
+                |source: usize, ch: usize| stems[(source * 2 + ch) * length..(source * 2 + ch + 1) * length].to_vec();
+            return Ok(sources.iter().map(|&source| [channel(source, 0), channel(source, 1)]).collect());
         };
         let specs: Vec<Vec<Vec<Complex32>>> = mix.iter().map(|c| spectrogram.spec(c)).collect();
         let (freqs, frames) = (specs[0].len(), specs[0][0].len());
@@ -398,29 +364,44 @@ impl Demucs {
         let (_, spec_out) = outputs["spec"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
         let (_, wave_out) = outputs["wave"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
         let plane = freqs * frames;
-        let mut out: [Vec<f32>; 2] = [vec![], vec![]];
-        for (ch, channel) in out.iter_mut().enumerate() {
-            let base = (source * 4 + ch * 2) * plane;
-            let z: Vec<Vec<Complex32>> = (0..freqs)
-                .map(|f| {
-                    (0..frames)
-                        .map(|t| {
-                            Complex32::new(spec_out[base + f * frames + t], spec_out[base + plane + f * frames + t])
-                        })
-                        .collect()
-                })
-                .collect();
-            let x = spectrogram.ispec(&z, length);
-            let time = &wave_out[(source * 2 + ch) * length..(source * 2 + ch + 1) * length];
-            *channel = x.iter().zip(time).map(|(a, b)| a + b).collect();
+        let mut all = Vec::with_capacity(sources.len());
+        for &source in sources {
+            let mut out: [Vec<f32>; 2] = [vec![], vec![]];
+            for (ch, channel) in out.iter_mut().enumerate() {
+                let base = (source * 4 + ch * 2) * plane;
+                let z: Vec<Vec<Complex32>> = (0..freqs)
+                    .map(|f| {
+                        (0..frames)
+                            .map(|t| {
+                                Complex32::new(spec_out[base + f * frames + t], spec_out[base + plane + f * frames + t])
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let x = spectrogram.ispec(&z, length);
+                let time = &wave_out[(source * 2 + ch) * length..(source * 2 + ch + 1) * length];
+                *channel = x.iter().zip(time).map(|(a, b)| a + b).collect();
+            }
+            all.push(out);
         }
-        Ok(out)
+        Ok(all)
     }
 
     /// `apply_model(split=True, overlap=0.25, shifts=0)` for one source: overlapping segments, cross-faded with a
     /// triangle.
     pub fn separate(&mut self, mix: &[Vec<f32>; 2], source: &str) -> Result<[Vec<f32>; 2], String> {
-        let source = self.sources.iter().position(|s| s == source).ok_or(format!("Demucs has no {source} source"))?;
+        Ok(self.separate_many(mix, &[source])?.remove(0))
+    }
+
+    /// [`Demucs::separate`] for several sources from the same runs of the network: the vocals and the bass for one
+    /// song cost one pass over it, not two.
+    pub fn separate_many(&mut self, mix: &[Vec<f32>; 2], sources: &[&str]) -> Result<Vec<[Vec<f32>; 2]>, String> {
+        let indices = sources
+            .iter()
+            .map(|&source| {
+                self.sources.iter().position(|s| s == source).ok_or(format!("Demucs has no {source} source"))
+            })
+            .collect::<Result<Vec<usize>, String>>()?;
         let length = mix[0].len();
         let segment = self.segment_length;
         let stride = (0.75 * segment as f64) as usize;
@@ -431,10 +412,11 @@ impl Demucs {
             let max = w.iter().cloned().fold(0.0, f32::max);
             w.iter().map(|v| v / max).collect()
         };
-        let mut out = [vec![0f32; length], vec![0f32; length]];
+        let mut outs = vec![[vec![0f32; length], vec![0f32; length]]; indices.len()];
         let mut sum = vec![0f32; length];
         let mut offset = 0;
         while offset < length {
+            crate::run::check_stop()?;
             let chunk = segment.min(length - offset);
             // TensorChunk.padded: centred on the chunk, zeros outside the track.
             let delta = segment - chunk;
@@ -448,12 +430,14 @@ impl Demucs {
                     .collect()
             };
             let piece = [take(&mix[0]), take(&mix[1])];
-            let result = self.segment(&piece, source)?;
+            let results = self.segment(&piece, &indices)?;
             // center_trim to the chunk's length.
             let trim = delta / 2;
-            for ch in 0..2 {
-                for i in 0..chunk {
-                    out[ch][offset + i] += weight[i] * result[ch][trim + i];
+            for (out, result) in outs.iter_mut().zip(&results) {
+                for ch in 0..2 {
+                    for i in 0..chunk {
+                        out[ch][offset + i] += weight[i] * result[ch][trim + i];
+                    }
                 }
             }
             for i in 0..chunk {
@@ -461,12 +445,14 @@ impl Demucs {
             }
             offset += stride;
         }
-        for ch in out.iter_mut() {
-            for (v, s) in ch.iter_mut().zip(&sum) {
-                *v /= *s;
+        for out in outs.iter_mut() {
+            for ch in out.iter_mut() {
+                for (v, s) in ch.iter_mut().zip(&sum) {
+                    *v /= *s;
+                }
             }
         }
-        Ok(out)
+        Ok(outs)
     }
 }
 
@@ -480,12 +466,18 @@ fn stereo(audio: &Audio) -> [Vec<f32>; 2] {
 }
 
 /// The models, loaded once for however many songs: a night's set reuses them.
+type FeatureSamples = (PathBuf, bool, Vec<f32>, Option<(Vec<f32>, Vec<f32>)>);
+
 pub struct OnnxAligner {
     folder: PathBuf,
     device: String,
     characters: Option<Characters>,
     demucs: Option<Demucs>,
     downloaded: bool,
+    /// The song the features just separated: its path, whether it was separated, the vocals, and (when separated)
+    /// the drums and the bass, so timing the same song reuses the one Demucs pass.
+    feature_samples: Option<FeatureSamples>,
+    sound: std::collections::HashMap<String, crate::features::sound::Sound>,
 }
 
 impl OnnxAligner {
@@ -496,6 +488,8 @@ impl OnnxAligner {
             characters: None,
             demucs: None,
             downloaded: false,
+            feature_samples: None,
+            sound: std::collections::HashMap::new(),
         }
     }
 
@@ -510,13 +504,26 @@ impl OnnxAligner {
 
     /// The vocal stem, mono at 16 kHz: the backing track out of the way of the alignment.
     pub fn vocals(&mut self, path: &Path) -> Result<Vec<f32>, String> {
+        let audio = audio::load(path)?;
+        self.vocals_from_audio(&audio)
+    }
+
+    fn vocals_from_audio(&mut self, audio: &Audio) -> Result<Vec<f32>, String> {
+        self.stem_from_audio(audio, "vocals")
+    }
+
+    fn stem_from_audio(&mut self, audio: &Audio, source: &str) -> Result<Vec<f32>, String> {
+        Ok(self.stems_from_audio(audio, &[source])?.remove(0))
+    }
+
+    /// Several stems, mono at 16 kHz, from one separation of the song (Demucs is most of a song's time).
+    fn stems_from_audio(&mut self, audio: &Audio, sources: &[&str]) -> Result<Vec<Vec<f32>>, String> {
         if self.demucs.is_none() {
             self.download()?;
             self.demucs = Some(Demucs::load(&self.folder, &self.device)?);
         }
         let demucs = self.demucs.as_mut().unwrap();
-        let audio = audio::load(path)?;
-        let [l, r] = stereo(&audio);
+        let [l, r] = stereo(audio);
         let mix =
             [audio::resample(&l, audio.rate, demucs.sample_rate), audio::resample(&r, audio.rate, demucs.sample_rate)];
         // Normalized by the mono reference, as the Python tool did.
@@ -525,10 +532,16 @@ impl OnnxAligner {
         let mean = reference.iter().map(|&x| x as f64).sum::<f64>() / n;
         let std = (reference.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt() + 1e-8;
         let normalized = mix.map(|c| c.iter().map(|&x| ((x as f64 - mean) / std) as f32).collect::<Vec<f32>>());
-        let stem = demucs.separate(&normalized, "vocals")?;
-        let mono: Vec<f32> =
-            stem[0].iter().zip(&stem[1]).map(|(a, b)| (((*a + *b) as f64 / 2.0) * std + mean) as f32).collect();
-        Ok(audio::resample(&mono, demucs.sample_rate, SAMPLE_RATE))
+        let stems = demucs.separate_many(&normalized, sources)?;
+        let rate = demucs.sample_rate;
+        Ok(stems
+            .iter()
+            .map(|stem| {
+                let mono: Vec<f32> =
+                    stem[0].iter().zip(&stem[1]).map(|(a, b)| (((*a + *b) as f64 / 2.0) * std + mean) as f32).collect();
+                audio::resample(&mono, rate, SAMPLE_RATE)
+            })
+            .collect())
     }
 
     /// The whole mix, mono at 16 kHz, for when separation is off.
@@ -548,9 +561,95 @@ impl OnnxAligner {
 }
 
 impl Aligner for OnnxAligner {
+    fn features(
+        &mut self,
+        path: &Path,
+        separate: bool,
+        models: &[String],
+        cached: Option<&Value>,
+    ) -> Result<Value, String> {
+        self.feature_samples = None;
+        let audio = audio::load(path)?;
+        let mut result = if let Some(cached) = cached {
+            cached.clone()
+        } else {
+            // The vocals, drums and bass from one separation: Demucs runs the whole song once, not once a stem.
+            let (samples, others) = if separate {
+                let mut stems = self.stems_from_audio(&audio, &["vocals", "drums", "bass"])?.into_iter();
+                let vocals = stems.next().unwrap_or_default();
+                (vocals, stems.next().zip(stems.next()))
+            } else {
+                (audio::resample(&audio.mono(), audio.rate, SAMPLE_RATE), None)
+            };
+            let bass = others.as_ref().map(|(_, bass)| bass);
+            let pitch = pitch::extract(&samples, SAMPLE_RATE);
+            let mut result = crate::features::dsp::analyze(&audio, pitch.as_ref(), separate)?;
+            if let Some(bass) = bass {
+                result["bass"] =
+                    serde_json::to_value(pitch::extract_bass(bass, SAMPLE_RATE)).map_err(|e| e.to_string())?;
+                result["bassSource"] = Value::String("bass-stem".into());
+            }
+            self.feature_samples = Some((path.to_path_buf(), separate, samples, others));
+            result
+        };
+        let mut errors = serde_json::Map::new();
+        if !result["soundEmbeddings"].is_object() {
+            result["soundEmbeddings"] = serde_json::json!({});
+        }
+        for name in models {
+            let run = (|| -> Result<(), String> {
+                let (pinned, _, _) = crate::features::sound::spec(name)?;
+                if result["soundEmbeddings"][name]["model"] == pinned.model
+                    && result["soundEmbeddings"][name]["vector"].is_array()
+                {
+                    return Ok(());
+                }
+                if !self.sound.contains_key(name) {
+                    self.sound.insert(name.clone(), crate::features::sound::Sound::load(&self.folder, name)?);
+                }
+                result["soundEmbeddings"][name] = self.sound.get_mut(name).unwrap().measure(&audio)?;
+                Ok(())
+            })();
+            if let Err(error) = run {
+                errors.insert(name.clone(), Value::String(error));
+            }
+        }
+        result["errors"] = Value::Object(errors);
+        Ok(result)
+    }
     fn lines(&mut self, job: &Job, separate: bool) -> Result<Vec<Line>, String> {
-        let samples = if separate { self.vocals(&job.audio)? } else { self.mixed(&job.audio)? };
+        Ok(self.align(job, separate)?.0)
+    }
+
+    fn align(&mut self, job: &Job, separate: bool) -> Result<(Vec<Line>, Option<Pitch>), String> {
+        let (lines, pitch, _) = self.align_with_melody(job, separate, false)?;
+        Ok((lines, pitch))
+    }
+
+    fn align_with_melody(&mut self, job: &Job, separate: bool, melody: bool) -> Result<run::Aligned, String> {
+        let (lines, pitch, melody_key, _, _) = self.align_full(job, separate, melody)?;
+        Ok((lines, pitch, melody_key))
+    }
+
+    fn align_full(&mut self, job: &Job, separate: bool, melody: bool) -> Result<run::AlignedFull, String> {
+        let (samples, others) = match self.feature_samples.take() {
+            Some((path, sep, samples, others)) if path == job.audio && sep == separate => (samples, others),
+            _ => {
+                if separate {
+                    // Drums and bass come out of the same Demucs runs as the vocals, at no extra cost.
+                    let audio = audio::load(&job.audio)?;
+                    let mut stems = self.stems_from_audio(&audio, &["vocals", "drums", "bass"])?.into_iter();
+                    let vocals = stems.next().unwrap_or_default();
+                    (vocals, stems.next().zip(stems.next()))
+                } else {
+                    (self.mixed(&job.audio)?, None)
+                }
+            }
+        };
+        let bass = others.as_ref().and_then(|(_, b)| pitch::extract_range(b, SAMPLE_RATE, 35.0, 260.0));
+        let rhythm: Option<Rhythm> = others.as_ref().and_then(|(d, _)| rhythm::extract(d, SAMPLE_RATE));
         let characters = self.characters()?;
+        let frame_seconds = characters.frame_seconds;
         let log_probs = characters.log_probs(&samples)?;
         let aligned = align::align_lines(
             &job.words.lines,
@@ -558,9 +657,16 @@ impl Aligner for OnnxAligner {
             &log_probs,
             &*characters,
             characters.blank,
-            characters.frame_seconds,
+            frame_seconds,
         );
-        Ok(run::timed_lines(&job.words, &aligned))
+        let mut lines = run::timed_lines(&job.words, &aligned);
+        // Pitch after alignment, so the contour keeps only frames near the sung lines.
+        let pitch = pitch::extract_for_lines(&samples, SAMPLE_RATE, Some(&lines), &pitch::PitchConfig::default());
+        let melody_key = match (melody, pitch.as_ref()) {
+            (true, Some(pitch)) => crate::melody::annotate_lines(&mut lines, pitch),
+            _ => None,
+        };
+        Ok((lines, pitch, melody_key, bass, rhythm))
     }
 }
 

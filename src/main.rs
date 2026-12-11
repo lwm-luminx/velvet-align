@@ -7,6 +7,10 @@
 //! folder (`--playlist`, a CSV or JSON track list), skipping songs already timed:
 //!
 //!     velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv"
+//!
+//! A file's Chromaprint fingerprint, without `fpcalc`:
+//!
+//!     velvet-align --fingerprint "Song.flac"
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,7 +27,7 @@ use velvet_align::{agent, text};
     about = "Times a song's lyrics syllable by syllable from an audio file the venue owns, on this Mac."
 )]
 #[command(group(ArgGroup::new("source").required(true)
-    .args(["audio", "folder", "watch", "install_agent", "uninstall_agent"])))]
+    .args(["audio", "folder", "watch", "install_agent", "uninstall_agent", "fingerprint"])))]
 struct Args {
     /// the song, from a file the venue owns
     #[arg(long)]
@@ -41,6 +45,13 @@ struct Args {
     /// stop and remove that launchd agent
     #[arg(long)]
     uninstall_agent: bool,
+    /// print this audio file's Chromaprint fingerprint as JSON (raw sub-fingerprints, the compressed form fpcalc
+    /// prints, and the duration), made in process: no fpcalc needed
+    #[arg(long)]
+    fingerprint: Option<PathBuf>,
+    /// with --fingerprint: seconds from the start to fingerprint (0 for the whole file)
+    #[arg(long, default_value_t = 120.0)]
+    length: f64,
     /// with --folder: only this playlist's tracks, in its order, matched to the folder's files; a CSV (Exportify's
     /// columns) or JSON track list with Spotify IDs, titles, artists, ISRCs
     #[arg(long)]
@@ -108,6 +119,24 @@ struct Args {
     /// re-run even when this timing is cached
     #[arg(long)]
     force: bool,
+    /// experimental: estimate each syllable's pitch transposed to Key of C (from vocal stem)
+    #[arg(long)]
+    melody: bool,
+    /// Extract native audio features and align lyrics with melody, in one resumable run
+    #[arg(long, conflicts_with = "features_only")]
+    all: bool,
+    /// Also extract tempo, beat grid, onsets, loudness, spectral descriptors and vocal pitch/range
+    #[arg(long)]
+    features: bool,
+    /// Extract audio features without looking up or aligning lyrics
+    #[arg(long, conflicts_with = "melody")]
+    features_only: bool,
+    /// Skip learned sound embeddings; extract only native DSP measurements
+    #[arg(long)]
+    no_embeddings: bool,
+    /// Embedding backends to run independently; all enables the research comparison set
+    #[arg(long, value_delimiter = ',', value_parser = ["clap2", "beats", "musicfm", "clap", "all"], default_value = "beats")]
+    sound_models: Vec<String>,
 }
 
 impl Args {
@@ -125,6 +154,11 @@ impl Args {
             force: self.force,
             models: self.models.clone(),
             dry_run: self.dry_run,
+            melody: self.melody || self.all,
+            features: self.features || self.all || self.features_only,
+            features_only: self.features_only,
+            no_embeddings: self.no_embeddings,
+            sound_models: self.sound_models.clone(),
         }
     }
 
@@ -147,6 +181,19 @@ impl Args {
         if self.no_musicbrainz {
             out.push("--no-musicbrainz".into());
         }
+        if self.melody || self.all {
+            out.push("--melody".into());
+        }
+        if self.features || self.all {
+            out.push("--features".into());
+        }
+        if self.features_only {
+            out.push("--features-only".into());
+        }
+        if self.no_embeddings {
+            out.push("--no-embeddings".into());
+        }
+        out.extend(["--sound-models".into(), self.sound_models.join(",")]);
         out
     }
 
@@ -175,6 +222,17 @@ fn main() -> ExitCode {
 }
 
 fn run_cli(args: &Args) -> Result<i32, String> {
+    if let Some(path) = &args.fingerprint {
+        let mut request = serde_json::Map::new();
+        request.insert("audio".into(), path.to_string_lossy().into_owned().into());
+        request.insert("seconds".into(), args.length.into());
+        let answer = velvet_align::ffi::fingerprint(&request);
+        if let Some(error) = answer.get("error").and_then(serde_json::Value::as_str) {
+            return Err(error.to_string());
+        }
+        println!("{answer}");
+        return Ok(0);
+    }
     if args.uninstall_agent {
         agent::uninstall();
         println!("Stopped and removed the background aligner.");
@@ -242,11 +300,24 @@ fn run_cli(args: &Args) -> Result<i32, String> {
         words: None,
     };
     let separate = !options.no_separate;
-    let model = run::model_name(separate);
+    let model = run::model_name_with_melody(separate, options.melody);
     let out = options.out();
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut session = Session::new(options.clone());
-    match session.prepare(&song, &model, &out, None)? {
+    let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
+    let feature_result = if options.features {
+        velvet_align::features::extract(&song, &options, &mut *aligner, None).map(|_| ())
+    } else {
+        Ok(())
+    };
+    if options.features_only {
+        feature_result?;
+        return Ok(0);
+    }
+    if let Err(error) = &feature_result {
+        eprintln!("Audio features failed: {error}");
+    }
+    let timing_result = (|| match session.prepare(&song, &model, &out, None)? {
         Prepared::Outcome(run::REQUESTED) => {
             eprintln!(
                 "Asked AudienceKit for the words through Velvet Display (it must be running and signed in): run \
@@ -265,10 +336,11 @@ fn run_cli(args: &Args) -> Result<i32, String> {
             Ok(0)
         }
         Prepared::Job(job) => {
-            let mut aligner = velvet_align::default_aligner(options.models.as_deref(), &options.device);
-            let lines = aligner.lines(&job, job.separate.unwrap_or(separate))?;
-            println!("{}", run::write(&job, &lines, &model)?);
+            let (lines, pitch, melody_key) =
+                aligner.align_with_melody(&job, job.separate.unwrap_or(separate), options.melody)?;
+            println!("{}", run::write_with_extras(&job, &lines, pitch.as_ref(), melody_key.as_ref(), &model)?);
             Ok(0)
         }
-    }
+    })();
+    if feature_result.is_err() { Ok(1) } else { timing_result }
 }

@@ -17,12 +17,12 @@ velvet-align is a timing tool, not a source of music or lyrics, and it does not 
 3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. Given CMUdict's dictionary file (`--cmudict`, or `VELVET_ALIGN_CMUDICT`), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
 4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
 
-velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in [`archive/python`](https://github.com/lwm-luminx/velvet-align/tree/main/archive/python) in the repository (it exports the models, below); it isn't part of the crates.io package.
+velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in [`archive/python`](https://github.com/lwm-luminx/velvet-align/tree/main/archive/python) in the repository ; the model conversion lives in [`models/`](models/README.md). Neither is part of the crates.io package.
 
 ## Install
 
 ```sh
-brew install onnxruntime chromaprint       # ONNX Runtime for the models; fpcalc for the recording's fingerprint
+brew install chromaprint                   # optional fpcalc for recording fingerprints
 cargo install velvet-align                 # from crates.io; or --git https://github.com/lwm-luminx/velvet-align
 ```
 
@@ -41,16 +41,16 @@ The models folder holds four files: `wav2vec2.onnx` and `wav2vec2.json`, and `ht
 
 The wav2vec2 model is the "robust" one: pretrained on noisy and varied speech (Libri-Light, Common Voice, Switchboard, Fisher) as well as audiobooks, then fine-tuned on LibriSpeech. On an 1894 cylinder recording it was about 11 times as confident as `wav2vec2-large-960h-lv60-self`, the model velvet-align used before, and as good on clean speech.
 
-An app can download the two ONNX files itself (Velvet Display and Arbiter do, to show progress): an ONNX file without its JSON whose SHA-256 is the pinned one is taken as it is, and velvet-align writes its JSON. A folder that holds the earlier exports of `wav2vec2-large-960h-lv60-self` and `htdemucs` is brought up to date. A folder whose JSON names another model is left alone, and `VELVET_ALIGN_NO_DOWNLOAD=1` uses the folder as it is, never downloading. `archive/python/export_onnx.py` still exports the original PyTorch models (the JSON can rename the graph's input and output, and `htdemucs.json` without `"graph": "waveform"` means the network between Demucs's spectrogram and its inverse, which are then done in Rust):
+An app can download the two ONNX files itself (Velvet Display and Arbiter do, to show progress): an ONNX file without its JSON whose SHA-256 is the pinned one is taken as it is, and velvet-align writes its JSON. A folder that holds the earlier exports of `wav2vec2-large-960h-lv60-self` and `htdemucs` is brought up to date. A folder whose JSON names another model is left alone, and `VELVET_ALIGN_NO_DOWNLOAD=1` uses the folder as it is, never downloading. `models/export_onnx.py` still exports the original PyTorch models (the JSON can rename the graph's input and output, and `htdemucs.json` without `"graph": "waveform"` means the network between Demucs's spectrogram and its inverse, which are then done in Rust):
 
 ```sh
-python3 -m venv /tmp/export && /tmp/export/bin/pip install torch torchaudio "transformers<5" demucs onnx onnxruntime
-/tmp/export/bin/python archive/python/export_onnx.py /path/to/models
+python3 -m venv /tmp/export && /tmp/export/bin/pip install torch torchaudio "transformers<5" demucs onnx onnxruntime huggingface_hub
+/tmp/export/bin/python models/export_onnx.py /path/to/models
 ```
 
 ### ONNX Runtime
 
-velvet-align loads ONNX Runtime's library when it first needs the models, so the program and the library build without it. It looks in `ORT_DYLIB_PATH`, then beside the program and in an app's `Frameworks` folder (Arbiter ships `libonnxruntime.dylib` there), then Homebrew's `/opt/homebrew/lib` and `/usr/local/lib`. The models run on the CPU by default. `--device coreml` tries Core ML for wav2vec2 on a Mac, but on an M3 it was slower than the CPU and moved the first lines of a song by seconds, and it gave Demucs a silent vocal stem, so Demucs always runs on the CPU.
+The default build statically links ONNX Runtime using the `ort` crate's downloaded native binaries. The macOS arm64 release needs no separate Homebrew ONNX Runtime installation or Python interpreter. Audio model weights are separate files. The models run on the CPU by default. `--device coreml` is available for the alignment model; Demucs and the research embedding backends use the CPU.
 
 ### Build options
 
@@ -70,6 +70,27 @@ velvet-align --audio "Defying Gravity.m4a" --title "Defying Gravity" --artist "I
 - **Identity.** Read from the file's tags (ISRC, MusicBrainz recording ID, barcode), plus the Chromaprint fingerprint. With the `mirror` feature, pass `--musicbrainz-dsn` to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.
 - **Works.** Medleys and covers can be given with `--work "title=Bring Him Home,kind=medley,start=0,end=105"`. Repeat it for each work. A mashup (overlapping works) is shown with attribution only.
 
+## Fingerprint a file
+
+velvet-align has Chromaprint's fingerprint built in (a Rust port of its MIT-licensed parts, see
+[ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md)), so any project can fingerprint audio without `fpcalc`: from the command
+line, from Rust (`velvet_align::chromaprint`), or from C, Swift or anything with a C FFI (`velvet_align_fingerprint`).
+
+```sh
+velvet-align --fingerprint Song.flac              # {"fingerprint": [...], "compressed": "AQAA...", "duration": 215.3}
+velvet-align --fingerprint Song.flac --length 0   # the whole file, for a timeline
+```
+
+```rust
+let mut printer = velvet_align::chromaprint::Chromaprint::new();
+printer.consume(&samples_11025_hz_mono_i16);
+let compressed = printer.compressed(); // what fpcalc prints and AcoustID takes
+```
+
+The raw values match `fpcalc -raw` bit for bit on the same 11025 Hz samples; from a file, velvet-align resamples with
+its own resampler (Chromaprint's is LGPL and isn't ported), so a few bits can differ, as between two encodings of one
+recording. Compare with `velvet_align::identity::similarity`.
+
 ## A night's set
 
 `--folder` times every audio file in a folder and its subfolders, one after another, loading the models once. Songs already timed with the same words and model are skipped, so the Mac can run it again as files arrive.
@@ -83,6 +104,20 @@ velvet-align --folder ~/Music/Tonight --playlist "Sunday Set.csv" --missing "to 
 - **Songs.** Each file's title, artist and ISRC come from its tags, else its name (`Artist - Title`, a leading track number dropped). A Spotify track ID anywhere in the name is used too.
 - **Playlist.** `--playlist` times only that playlist's tracks, in its order, with Spotify's names and track IDs, so Velvet Display finds the timing for the song Spotify is playing and shares it with other venues. It reads an Exportify CSV (`Track URI`, `Track Name`, `Artist Name(s)`, `ISRC`), a JSON track list (`spotifyTrackId`, `title`, `artist`, `isrc`, as in AudienceKit's media playlists), or text with one Spotify link a line. Each track takes the file with its Spotify ID in the name, else its ISRC, else its artist and title, else its title. `--missing` writes the tracks with no file to a CSV, a list of what to buy.
 - **Result.** One line per song timed, then a summary: timed, already timed, no lyrics, no audio, failed. A song that fails doesn't stop the rest; the exit code is 1 when any failed.
+
+## Audio features and model research
+
+The combined Rust pipeline runs feature extraction, lyric alignment, and melody extraction:
+
+```sh
+velvet-align --folder "$HOME/Music/Velvet Lossless" --all --sound-models all --models /path/to/research/models
+```
+
+Use `--features-only` to extract audio features without looking up lyrics. Use `--no-embeddings` for DSP alone, and `--no-separate` to measure the mix without downloading/running Demucs. Features include estimated tempo/beat grid, onsets, EBU R128 loudness, spectral statistics, and pitch/key estimates. The beat grid is a DSP estimate, not a trained downbeat detector.
+
+`--sound-models clap2,beats,musicfm,clap` selects independent, versioned ONNX embeddings. `all` selects all four. BEATs is the **provisional default**, based on a small local research comparison; see [research results and setup](docs/AUDIO_RESEARCH.md). BEATs and MusicFM require the locally exported artifacts; CLAP and CLAP2 have pinned downloads. The runtime and audio preprocessing are Rust; the optional developer export script uses Python once to produce ONNX files.
+
+Results are saved under the output directory's `Features/` folder. Unchanged successful features are cached independently of lyric timing. Partial model successes survive failures and retries. `--force` recomputes them. This pipeline produces audio features and embeddings; it does not implement lyric-topic embeddings, prose summaries, or AudienceKit worker reporting.
 
 ## A whole music library
 
@@ -129,6 +164,7 @@ velvet_align_free_string(answer);
 
 - `velvet_align_time_song`: one song. The words can be a file (`lyricsFile`) or the lines themselves (`lines`, with `times` for line timing), so an app can hand over words it already has. The answer carries the timing document.
 - `velvet_align_time_folder`: a folder or a playlist, with a progress callback as each song starts and ends.
+- `velvet_align_fingerprint`: a file's Chromaprint fingerprint (`{"audio": path, "seconds"?: 120}` to the raw sub-fingerprints, the compressed form `fpcalc` prints, and the duration), computed in process, for a sandboxed app that can't run `fpcalc`. It doesn't wait for timing running on another thread.
 - The models are loaded on the first song and kept for the next. Every string returned is freed with `velvet_align_free_string`.
 
 Link `libvelvet_align.a` (with the system libraries `cargo rustc --release --lib --crate-type staticlib -- --print native-static-libs` lists), and ship `libonnxruntime.dylib` in the app's `Frameworks`. A sandboxed app needs read access to the audio and models and write access to the Timing folder; it reaches MusicBrainz only with the network client entitlement (or pass `noMusicbrainz`).
@@ -141,6 +177,8 @@ The file keeps times and line digests, never the words. Velvet Display joins the
 
 ## Third-party licenses
 
+Every project velvet-align ports code from, every model it runs and the data it reads are credited in [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md); the notices of the code it ports are in [LICENSE](LICENSE).
+
 velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust dependencies are all permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 for webpki-roots' certificate list) except these:
 
 | Component | Used for | License |
@@ -150,8 +188,9 @@ velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust 
 | Demucs `htdemucs` weights (downloaded, not bundled) | the vocal stem | MIT |
 | `facebook/wav2vec2-large-robust-ft-libri-960h` weights (downloaded, not bundled) | letter probabilities | Apache-2.0 |
 | Chromaprint `fpcalc` (Homebrew, run as a separate program) | the recording's fingerprint | LGPL-2.1 |
+| Chromaprint's MIT-licensed parts (chroma, filters, classifiers, compressor), ported to Rust in `src/chromaprint.rs` | the in-process fingerprint (`velvet_align_fingerprint`) | MIT, Copyright (C) 2010-2016 Lukas Lalinsky (notice in `LICENSE`); its LGPL resampler is not ported |
 | CMUdict dictionary file (optional, `--cmudict`) | syllable counts | BSD-2-Clause |
-| PyTorch, transformers, Demucs (only to export the models, `archive/python`) | making the ONNX files | BSD-style, Apache-2.0, MIT |
+| PyTorch, transformers, Demucs (only to export the models, `models/`) | making the ONNX files | BSD-style, Apache-2.0, MIT |
 
 The Python tool's GPL extras (mutagen for tags, the cmudict package) are gone: tags are read with lofty (MIT/Apache-2.0), and CMUdict is read from its dictionary file. `cargo license` lists every dependency. The AcoustID web service is free only for non-commercial use, so velvet-align never calls it. MusicBrainz data is CC0 (core data).
 

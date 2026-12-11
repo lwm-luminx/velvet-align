@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    # Runs unit, synthetic ONNX, and public domain tests (no full Hugging Face model download).
+    # The tests run without the models (no ONNX Runtime or model download).
     strategy:
       matrix:
         os: [ubuntu-latest, macos-14]
@@ -18,22 +18,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: Install ONNX Runtime (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          ORT_VER="1.22.0"
-          mkdir -p "$RUNNER_TEMP/onnxruntime"
-          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VER}/onnxruntime-linux-x64-${ORT_VER}.tgz" \
-            | tar -xz -C "$RUNNER_TEMP/onnxruntime"
-          echo "ORT_DYLIB_PATH=$RUNNER_TEMP/onnxruntime/onnxruntime-linux-x64-${ORT_VER}/lib/libonnxruntime.so" >> "$GITHUB_ENV"
-      - name: Install ONNX Runtime (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install onnxruntime
-          echo "ORT_DYLIB_PATH=$(brew --prefix onnxruntime)/lib/libonnxruntime.dylib" >> "$GITHUB_ENV"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo build --no-default-features
       # Public domain songs from Wikisource and Wikimedia Commons, for tests/public_domain.rs.
       - run: cargo run --example fetch_public_domain
-      - run: cargo test --no-default-features
       - run: cargo test --all-features

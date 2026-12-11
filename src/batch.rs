@@ -330,7 +330,7 @@ pub fn track_label(track: &Track) -> String {
 }
 
 pub fn summary(results: &HashMap<String, Vec<String>>, dry_run: bool) -> String {
-    let order = ["to time", TIMED, CACHED, REQUESTED, NO_LYRICS, NO_AUDIO, FAILED];
+    let order = ["to time", "to extract", "features ready", TIMED, CACHED, REQUESTED, NO_LYRICS, NO_AUDIO, FAILED];
     let counts: Vec<String> = order
         .iter()
         .filter_map(|o| results.get(*o).filter(|r| !r.is_empty()).map(|r| format!("{o} {}", r.len())))

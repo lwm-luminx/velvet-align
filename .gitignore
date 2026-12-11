@@ -1,5 +1,16 @@
 /target
+/research
 __pycache__/
 .pytest_cache/
 *.egg-info/
 tests/public_domain/.cache/
+
+# Release build products (published as GitHub release assets, not committed)
+/dist
+/*.tar.gz
+/checksums.sha256
+
+# Model conversion output
+/model-files
+/models/publish/
+/models/*.onnx

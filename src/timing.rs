@@ -204,6 +204,23 @@ pub struct Syllable {
     pub start: f64,
     pub end: f64,
     pub confidence: f64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub midi: Option<u8>,
+    /// Original estimated pitch before transposition; fractional MIDI retains tuning detail.
+    #[serde(rename = "originalMidi", skip_serializing_if = "Option::is_none", default)]
+    pub original_midi: Option<f64>,
+    #[serde(rename = "originalNote", skip_serializing_if = "Option::is_none", default)]
+    pub original_note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MelodyKey {
+    pub detected_key: String,
+    pub transpose_semitones: i32,
+    pub target_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,6 +231,22 @@ pub struct Line {
     pub syllables: Vec<Syllable>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub flag: Option<String>,
+}
+
+/// Vocal pitch contour in continuous MIDI semitones at `rate` frames per second (`None` for unvoiced frames).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pitch {
+    pub rate: f64,
+    pub frames: Vec<Option<f64>>,
+}
+
+/// Tempo, beat grid, and meter extracted from the isolated drums stem.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rhythm {
+    pub bpm: f64,
+    pub beats: Vec<f64>,
+    #[serde(rename = "beatsPerBar")]
+    pub beats_per_bar: u8,
 }
 
 struct Timed {
@@ -277,7 +310,16 @@ pub fn syllable_line(
         .iter()
         .map(|t| {
             let start = round3(t.start.unwrap());
-            Syllable { length: t.length, start, end: round3(start.max(t.end.unwrap())), confidence: t.confidence }
+            Syllable {
+                length: t.length,
+                start,
+                end: round3(start.max(t.end.unwrap())),
+                confidence: t.confidence,
+                note: None,
+                midi: None,
+                original_midi: None,
+                original_note: None,
+            }
         })
         .collect();
     let mean = syllables.iter().map(|s| s.confidence).sum::<f64>() / syllables.len() as f64;
@@ -353,6 +395,56 @@ pub fn document<S: AsRef<str>>(
     lines: &[Line],
     model: &str,
 ) -> Value {
+    document_with_extras(recording, works, lyric_lines, lines, None, None, model)
+}
+
+pub fn document_with_pitch<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    pitch: Option<&Pitch>,
+    model: &str,
+) -> Value {
+    document_with_extras(recording, works, lyric_lines, lines, pitch, None, model)
+}
+
+pub fn document_with_melody<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    model: &str,
+    melody: Option<&MelodyKey>,
+) -> Value {
+    document_with_extras(recording, works, lyric_lines, lines, None, melody, model)
+}
+
+pub fn document_with_extras<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    pitch: Option<&Pitch>,
+    melody: Option<&MelodyKey>,
+    model: &str,
+) -> Value {
+    document_with_stems(recording, works, lyric_lines, lines, pitch, melody, None, None, model)
+}
+
+/// [`document_with_extras`] plus the bassline contour and the drums' rhythm, when there are any.
+#[allow(clippy::too_many_arguments)]
+pub fn document_with_stems<S: AsRef<str>>(
+    recording: &Recording,
+    works: &[WorkLink],
+    lyric_lines: &[S],
+    lines: &[Line],
+    pitch: Option<&Pitch>,
+    melody: Option<&MelodyKey>,
+    bass: Option<&Pitch>,
+    rhythm: Option<&Rhythm>,
+    model: &str,
+) -> Value {
     let mut out = Map::new();
     out.insert("format".into(), json!(FORMAT));
     out.insert("recording".into(), recording.to_json());
@@ -360,7 +452,19 @@ pub fn document<S: AsRef<str>>(
     out.insert("lyricVersion".into(), json!(text::lyric_version(lyric_lines)));
     out.insert("model".into(), json!(model));
     out.insert("createdAt".into(), json!(now_iso()));
+    if let Some(m) = melody {
+        out.insert("melody".into(), serde_json::to_value(m).unwrap());
+    }
     out.insert("lines".into(), serde_json::to_value(lines).unwrap());
+    if let Some(pitch) = pitch {
+        out.insert("pitch".into(), serde_json::to_value(pitch).unwrap());
+    }
+    if let Some(bass) = bass {
+        out.insert("bass".into(), serde_json::to_value(bass).unwrap());
+    }
+    if let Some(rhythm) = rhythm {
+        out.insert("rhythm".into(), serde_json::to_value(rhythm).unwrap());
+    }
     Value::Object(out)
 }
 

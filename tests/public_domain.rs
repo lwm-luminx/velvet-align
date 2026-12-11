@@ -237,7 +237,21 @@ fn the_timing_file_keeps_no_words() {
         let timed = timed(&lines);
         let document =
             timing::document(&Recording::titled(song["title"].as_str().unwrap()), &[], &lines, &timed, "test");
-        let dumped = document["lines"].to_string();
+        // Only the file's string values could carry words: its keys ("start", "end", ...) are fixed names, and
+        // a lyric word such as "star" would otherwise match one.
+        fn strings(value: &Value, out: &mut String) {
+            match value {
+                Value::String(s) => {
+                    out.push_str(s);
+                    out.push('\n');
+                }
+                Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+                Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+                _ => {}
+            }
+        }
+        let mut dumped = String::new();
+        strings(&document["lines"], &mut dumped);
         for line in &lines {
             for word in line.split_whitespace() {
                 let letters: String = word.chars().filter(|c| c.is_alphabetic()).collect();

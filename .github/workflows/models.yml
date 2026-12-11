@@ -19,30 +19,18 @@ jobs:
           python-version: "3.12"
       - uses: actions/cache@v4
         with:
-          path: models
-          key: onnx-${{ hashFiles('archive/python/export_onnx.py') }}
-      - uses: actions/cache@v4
-        with:
-          path: models-pinned
-          key: onnx-pinned-${{ hashFiles('src/download.rs') }}
+          path: model-files
+          key: onnx-${{ hashFiles('models/export_onnx.py') }}
       - run: brew install onnxruntime chromaprint
       - name: Export the models
         run: |
-          if [ ! -f models/htdemucs.json ]; then
-            pip install torch torchaudio "transformers<5" demucs onnx onnxruntime
-            python archive/python/export_onnx.py models
+          if [ ! -f model-files/htdemucs.json ]; then
+            pip install torch torchaudio "transformers<5" demucs onnx onnxruntime huggingface_hub
+            python models/export_onnx.py model-files
           fi
       - run: cargo run --example fetch_public_domain
-      - name: Test exported STFT models
-        run: cargo test --release --test public_domain_models -- --nocapture
+      - run: cargo test --release --test public_domain_models -- --nocapture
         env:
           VELVET_ALIGN_MODELS: "1"
-          VELVET_ALIGN_NO_DOWNLOAD: "1"
-          VELVET_ALIGN_MODELS_DIR: ${{ github.workspace }}/models
-          ORT_DYLIB_PATH: /opt/homebrew/lib/libonnxruntime.dylib
-      - name: Test pinned Hugging Face models
-        run: cargo test --release --test public_domain_models -- --nocapture
-        env:
-          VELVET_ALIGN_MODELS: "1"
-          VELVET_ALIGN_MODELS_DIR: ${{ github.workspace }}/models-pinned
+          VELVET_ALIGN_MODELS_DIR: ${{ github.workspace }}/model-files
           ORT_DYLIB_PATH: /opt/homebrew/lib/libonnxruntime.dylib

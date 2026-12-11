@@ -66,6 +66,13 @@ pub fn options(request: &Map<String, Value>) -> Options {
         force: flag(request, "force").unwrap_or(false),
         models: string(request, "models").map(PathBuf::from),
         dry_run: flag(request, "dryRun").unwrap_or(false),
+        melody: flag(request, "melody").unwrap_or(false) || flag(request, "all").unwrap_or(false),
+        features: flag(request, "features").unwrap_or(false)
+            || flag(request, "all").unwrap_or(false)
+            || flag(request, "featuresOnly").unwrap_or(false),
+        features_only: flag(request, "featuresOnly").unwrap_or(false),
+        no_embeddings: flag(request, "noEmbeddings").unwrap_or(false),
+        sound_models: strings(request, "soundModels"),
     }
 }
 
@@ -125,29 +132,58 @@ pub fn time_song(request: &Map<String, Value>) -> Value {
         return json!({"outcome": run::FAILED, "error": format!("No audio file at {}", song.audio.display())});
     }
     let separate = !options.no_separate;
-    let model = run::model_name(separate);
+    let model = run::model_name_with_melody(separate, options.melody);
     let out = options.out();
     if let Err(error) = std::fs::create_dir_all(&out) {
         return json!({"outcome": run::FAILED, "error": format!("{}: {error}", out.display())});
     }
     let mut session = Session::new(options.clone());
+    let feature_result = if options.features {
+        with_models(&options, |aligner| crate::features::extract(&song, &options, aligner, None))
+    } else {
+        Ok(PathBuf::new())
+    };
+    if options.features_only {
+        return match feature_result {
+            Ok(path) => {
+                json!({"outcome": if options.dry_run { "to extract" } else { "features ready" }, "featuresFile": path})
+            }
+            Err(error) => json!({"outcome": run::FAILED, "error": error}),
+        };
+    }
     let job = match session.prepare(&song, &model, &out, None) {
         Ok(Prepared::Job(job)) => job,
-        Ok(Prepared::Outcome(outcome)) => return json!({"outcome": outcome}),
+        Ok(Prepared::Outcome(outcome)) => {
+            return match feature_result {
+                Ok(path) => {
+                    json!({"outcome": outcome, "featuresFile": if options.features { Some(path) } else { None }})
+                }
+                Err(error) => json!({"outcome": run::FAILED, "timingOutcome": outcome, "error": error}),
+            };
+        }
         Err(error) => return json!({"outcome": run::FAILED, "error": error}),
     };
     if options.dry_run {
         return json!({"outcome": "to time", "file": job.target});
     }
-    let lines = with_models(&options, |aligner| aligner.lines(&job, job.separate.unwrap_or(separate)));
-    let result = lines.and_then(|lines| run::write(&job, &lines, &model));
+    let aligned =
+        with_models(&options, |aligner| aligner.align_full(&job, job.separate.unwrap_or(separate), options.melody));
+    let result = aligned.and_then(|(lines, pitch, melody_key, bass, rhythm)| {
+        run::write_with_stems(&job, &lines, pitch.as_ref(), melody_key.as_ref(), bass.as_ref(), rhythm.as_ref(), &model)
+    });
     match result {
         Ok(message) => {
             let document = std::fs::read_to_string(&job.target)
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
                 .unwrap_or(Value::Null);
-            json!({"outcome": run::TIMED, "file": job.target, "message": message, "document": document})
+            match feature_result {
+                Ok(path) => json!({"outcome": run::TIMED, "file": job.target, "message": message, "document": document,
+                    "featuresFile": if options.features { Some(path) } else { None }}),
+                Err(error) => {
+                    json!({"outcome": run::FAILED, "timingOutcome": run::TIMED, "file": job.target, "error": error})
+                }
+            }
         }
         Err(error) => json!({"outcome": run::FAILED, "error": error}),
     }
@@ -160,6 +196,7 @@ pub fn time_folder(request: &Map<String, Value>, progress: Option<run::Progress>
     let playlist = string(request, "playlist").map(PathBuf::from);
     let missing = string(request, "missing").map(PathBuf::from);
     let mut session = Session::new(options.clone());
+    run::clear_stop();
     let result = with_models(&options, |aligner| {
         run::run_batch(&mut session, aligner, Path::new(&folder), playlist.as_deref(), missing.as_deref(), progress)
     });
@@ -248,6 +285,54 @@ pub unsafe extern "C" fn velvet_align_time_folder(
         },
         failed,
     )
+}
+
+/// A file's Chromaprint fingerprint (see [`crate::chromaprint`]). Request: `{"audio": path, "seconds"?: number}`,
+/// the first `seconds` (default 120, as `fpcalc`; 0 for the whole file). Answer: `{"fingerprint": [raw
+/// sub-fingerprints], "compressed": what fpcalc prints, "duration": the whole file in seconds}` or `{"error"}`.
+pub fn fingerprint(request: &Map<String, Value>) -> Value {
+    let Some(audio) = string(request, "audio") else { return json!({"error": "no audio"}) };
+    let seconds = match request.get("seconds").and_then(Value::as_f64) {
+        Some(s) if s <= 0.0 => None,
+        Some(s) => Some(s),
+        None => Some(120.0),
+    };
+    #[cfg(feature = "models")]
+    {
+        match crate::chromaprint::fingerprint_file(Path::new(&audio), seconds) {
+            Ok((raw, duration)) => json!({
+                "fingerprint": raw,
+                "compressed": crate::chromaprint::compress(&raw, crate::chromaprint::ALGORITHM),
+                "duration": duration,
+            }),
+            Err(error) => json!({"error": error}),
+        }
+    }
+    #[cfg(not(feature = "models"))]
+    {
+        let _ = (audio, seconds);
+        json!({"error": "this velvet-align was built without audio decoding (the models feature)"})
+    }
+}
+
+/// Fingerprints an audio file from a JSON request (see `fingerprint`); a JSON answer to free with
+/// `velvet_align_free_string`. It doesn't wait for a song or folder being timed on another thread.
+///
+/// # Safety
+/// `request` is NULL or a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn velvet_align_fingerprint(request: *const c_char) -> *mut c_char {
+    let failed = |error: String| json!({"error": error});
+    guarded(|| parse(request).map_or_else(failed, |r| fingerprint(&r)), failed)
+}
+
+/// Asks the `velvet_align_time_folder` call in progress (on another thread) to stop soon: before the next song, or
+/// part way through the one it's on, between pieces of Demucs or wav2vec2 work. That call then answers `{"code": 3}`
+/// and the songs it didn't get to are timed by the next call. A stop asked for with no call running is dropped when
+/// the next call starts.
+#[unsafe(no_mangle)]
+pub extern "C" fn velvet_align_stop() {
+    run::request_stop();
 }
 
 /// This library's version, a static string (not to be freed).
