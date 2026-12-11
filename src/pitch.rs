@@ -209,13 +209,20 @@ fn frame_midi(frame: &[f32], sample_rate: u32, tau_min: usize, tau_max: usize, m
     let half_center = tau / 2;
     let tau = if half_center >= tau_min {
         let lo = (half_center.saturating_sub(2)).max(tau_min);
-        let hi = (half_center + 2).min(tau_max - 1);
-        let (offset, &val) = cmnd[lo..=hi]
-            .iter()
-            .enumerate()
-            .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .unwrap();
-        if val <= YIN_MAX_FALLBACK && val <= cmnd[tau] * 1.35 { lo + offset } else { tau }
+        let hi = (half_center + 2).min(tau_max.saturating_sub(1));
+        if lo <= hi {
+            if let Some((offset, &val)) = cmnd[lo..=hi]
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            {
+                if val <= YIN_MAX_FALLBACK && val <= cmnd[tau] * 1.35 { lo + offset } else { tau }
+            } else {
+                tau
+            }
+        } else {
+            tau
+        }
     } else {
         tau
     };

@@ -112,7 +112,15 @@ pub fn song(request: &Map<String, Value>) -> Result<Song, String> {
 
 /// The models for these settings, loaded once and kept.
 fn with_models<T>(options: &Options, f: impl FnOnce(&mut dyn Aligner) -> T) -> T {
-    let mut guard = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = match MODELS.lock() {
+        Ok(g) => g,
+        Err(poisoned) => {
+            // A prior panic may have left an aligner session in a half-mutated state; drop and re-init.
+            let mut g = poisoned.into_inner();
+            *g = None;
+            g
+        }
+    };
     let folder = options.models.clone().unwrap_or_default();
     if !guard.as_ref().is_some_and(|(f, d, _)| *f == folder && *d == options.device) {
         *guard =
@@ -123,6 +131,7 @@ fn with_models<T>(options: &Options, f: impl FnOnce(&mut dyn Aligner) -> T) -> T
 
 /// One song: the answer `{"outcome", "file"?, "message"?, "document"?, "error"?}`.
 pub fn time_song(request: &Map<String, Value>) -> Value {
+    run::clear_stop();
     let options = options(request);
     let song = match song(request) {
         Ok(song) => song,
