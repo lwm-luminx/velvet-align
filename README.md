@@ -4,6 +4,8 @@ Times a song's lyrics syllable by syllable for [Velvet Display](https://audience
 
 velvet-align is open source under the [MIT license](LICENSE). It is made by Love Wins Media, Inc. for AudienceKit, and its output format (`velvet-syllables/1`, below) is plain JSON that other players can read too.
 
+The full docs are at https://lwm-luminx.github.io/velvet-align/.
+
 ## Your audio, your lyrics license
 
 velvet-align is a timing tool, not a source of music or lyrics, and it does not license either one.
