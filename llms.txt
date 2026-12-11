@@ -1,0 +1,21 @@
+# velvet-align (v0.7.0)
+
+> Local syllable-by-syllable lyric forced alignment CLI and Rust library (with C ABI) using ONNX Runtime on CPU: HTDemucs vocal stem separation, wav2vec2 CTC alignment, and syllable confidence scoring.
+
+- Documentation: https://lwm-luminx.github.io/velvet-align/
+- Rust API reference: https://docs.rs/velvet-align
+- Source repository: https://github.com/lwm-luminx/velvet-align
+- crates.io package: https://crates.io/crates/velvet-align
+- License: MIT (Love Wins Media, Inc.)
+- Install: `cargo install velvet-align`
+
+## Documentation Sections
+
+- [Overview](https://lwm-luminx.github.io/velvet-align/#overview) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/01-overview.md))
+- [Install](https://lwm-luminx.github.io/velvet-align/#install) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/02-install.md))
+- [Run](https://lwm-luminx.github.io/velvet-align/#run) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/03-run.md))
+- [Audio features and model research](https://lwm-luminx.github.io/velvet-align/#audio-features-and-model-research) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/04-audio-features-and-model-research.md))
+- [In Velvet and other apps](https://lwm-luminx.github.io/velvet-align/#in-velvet-and-other-apps) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/05-in-velvet-and-other-apps.md))
+- [Output](https://lwm-luminx.github.io/velvet-align/#output) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/06-output.md))
+- [Third-party licenses](https://lwm-luminx.github.io/velvet-align/#third-party-licenses) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/07-third-party-licenses.md))
+- [Contributing](https://lwm-luminx.github.io/velvet-align/#contributing) ([source](https://github.com/lwm-luminx/velvet-align/blob/main/docs/08-contributing.md))

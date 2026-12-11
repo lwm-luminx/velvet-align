@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://lwm-luminx.github.io/velvet-align/sitemap.xml

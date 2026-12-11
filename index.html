@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>velvet-align — Local Syllable-Level Lyric Forced Alignment in Rust</title>
+<meta name="description" content="Local syllable-by-syllable lyric forced alignment in Rust using ONNX Runtime on CPU: HTDemucs vocal stem separation, wav2vec2 CTC alignment, and line confidence scoring.">
+<meta name="robots" content="index,follow,max-snippet:-1,max-image-preview:large">
+<link rel="canonical" href="https://lwm-luminx.github.io/velvet-align/">
+<link rel="sitemap" type="application/xml" href="https://lwm-luminx.github.io/velvet-align/sitemap.xml">
+<link rel="alternate" type="text/plain" href="https://lwm-luminx.github.io/velvet-align/llms.txt" title="LLM Documentation Summary">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f766e'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='700' font-size='16' fill='%23fbfaf8'%3Eva%3C/text%3E%3C/svg%3E">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Love Wins Media Open Source">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="velvet-align — Local Syllable-Level Lyric Forced Alignment in Rust">
+<meta property="og:description" content="Local syllable-by-syllable lyric forced alignment in Rust using ONNX Runtime on CPU: HTDemucs vocal stem separation, wav2vec2 CTC alignment, and line confidence scoring.">
+<meta property="og:url" content="https://lwm-luminx.github.io/velvet-align/">
+<meta property="og:image" content="https://lwm-luminx.github.io/velvet-align/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="velvet-align — Local syllable-by-syllable lyric forced alignment CLI and Rust crate">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="velvet-align — Local Syllable-Level Lyric Forced Alignment in Rust">
+<meta name="twitter:description" content="Local syllable-by-syllable lyric forced alignment in Rust using ONNX Runtime on CPU: HTDemucs vocal stem separation, wav2vec2 CTC alignment, and line confidence scoring.">
+<meta name="twitter:image" content="https://lwm-luminx.github.io/velvet-align/og.png">
+<meta name="twitter:image:alt" content="velvet-align — Local syllable-by-syllable lyric forced alignment CLI and Rust crate">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareSourceCode",
+      "name": "velvet-align",
+      "version": "0.7.0",
+      "description": "Local syllable-by-syllable lyric forced alignment CLI and Rust library (with C ABI) using ONNX Runtime on CPU: HTDemucs vocal stem separation, wav2vec2 CTC character alignment, and syllable confidence scoring.",
+      "url": "https://lwm-luminx.github.io/velvet-align/",
+      "codeRepository": "https://github.com/lwm-luminx/velvet-align",
+      "downloadUrl": "https://crates.io/crates/velvet-align",
+      "license": "https://opensource.org/licenses/MIT",
+      "programmingLanguage": ["Rust", "C"],
+      "runtimePlatform": "macOS, Linux, Windows (ONNX Runtime CPU / CoreML)",
+      "keywords": ["rust", "lyrics", "forced-alignment", "karaoke", "wav2vec2", "demucs", "onnx", "audio"],
+      "author": {
+        "@type": "Organization",
+        "name": "Love Wins Media, Inc.",
+        "url": "https://lovewins.media",
+        "sameAs": ["https://github.com/lwm-luminx", "https://audiencekit.com/open-source/"]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Love Wins Media Open Source",
+        "url": "https://lwm-luminx.github.io/"
+      }
+    }
+  ]
+}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#fbfaf8;--panel:#f3f1ed;--text:#1d1b19;--muted:#6b665f;--line:#e4e0d9;--accent:#0f766e;--accent-soft:#ccfbf1;--code-bg:#f4f2ee;--kw:#0f766e;--st:#1d7a46;--co:#8a857d;--dv:#b4501a;--dt:#1f5fbf;--at:#0e7490;--wa:#b4235a}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#141316;--panel:#1c1b1f;--text:#ecebe8;--muted:#a19c95;--line:#2d2b30;--accent:#2dd4bf;--accent-soft:#132e2b;--code-bg:#1b1a1e;--kw:#5eead4;--st:#7fd19b;--co:#8a857d;--dv:#f0a46b;--dt:#82b4ff;--at:#6fd3e6;--wa:#ff8db5}}
+:root[data-theme="dark"]{--bg:#141316;--panel:#1c1b1f;--text:#ecebe8;--muted:#a19c95;--line:#2d2b30;--accent:#2dd4bf;--accent-soft:#132e2b;--code-bg:#1b1a1e;--kw:#5eead4;--st:#7fd19b;--co:#8a857d;--dv:#f0a46b;--dt:#82b4ff;--at:#6fd3e6;--wa:#ff8db5}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 Inter,system-ui,sans-serif}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+.wrap{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1180px;margin:0 auto}
+nav{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px 40px max(20px,env(safe-area-inset-left,0px));border-right:1px solid var(--line)}
+nav .brand{font-weight:700;font-size:18px;margin-bottom:2px} nav .brand code{font-size:17px;background:none;padding:0}
+nav .sub{color:var(--muted);font-size:13px;margin-bottom:20px}
+nav ul{list-style:none;margin:0;padding:0} nav li{margin:0}
+nav a{display:block;color:var(--muted);font-size:13.5px;padding:3px 8px;border-radius:6px}
+nav a.top{color:var(--text);font-weight:600;font-size:14px;margin-top:10px}
+nav a.active{background:var(--accent-soft);color:var(--accent)}
+nav ul ul a{padding-left:16px}
+main{padding:40px max(16px,env(safe-area-inset-right,0px)) 80px 48px;min-width:0}
+.hero{padding-bottom:28px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.hero h1{font-size:40px;line-height:1.1;margin:0 0 12px;letter-spacing:-.02em}
+.hero p{color:var(--muted);font-size:18px;margin:0;max-width:62ch}
+.links{margin-top:14px!important;font-size:15px!important}.install{margin:18px 0 0;max-width:340px}
+.pill{display:inline-block;font-size:12px;font-weight:600;color:var(--accent);background:var(--accent-soft);border-radius:999px;padding:3px 10px;margin-bottom:14px}
+section{padding-top:36px;border-top:1px solid var(--line);margin-top:36px} section:first-of-type{border-top:0;margin-top:0}
+section h2.sec-title{font-size:30px;letter-spacing:-.015em;margin:0 0 12px}
+h3{font-size:21px;margin:32px 0 8px} h4{font-size:17px;margin:24px 0 6px}
+p,li{max-width:72ch}
+code{font-variant-ligatures:none;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.86em;background:var(--code-bg);padding:.1em .35em;border-radius:4px}
+pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-x:auto;line-height:1.55}
+pre code{font-variant-ligatures:none;background:none;padding:0;font-size:13px}
+.sourceCode span{} .kw,.cf{color:var(--kw)} .st,.vs,.ss{color:var(--st)} .co{color:var(--co);font-style:italic} .dv,.fl,.cn{color:var(--dv)} .dt{color:var(--dt)} .at,.fu{color:var(--at)} .wa{color:var(--wa)}
+.tw{overflow-x:auto;margin:14px 0;border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--panel);font-weight:600} tr:last-child td{border-bottom:0}
+td code{white-space:nowrap}
+.doc-footer{margin-top:64px;padding-top:24px;border-top:1px solid var(--line);color:var(--muted);font-size:13.5px}
+.doc-footer p{margin:6px 0;max-width:none}
+@media (max-width:860px){
+ .wrap{display:block}
+ nav{position:sticky;top:0;z-index:5;height:auto;overflow-x:auto;overflow-y:hidden;white-space:nowrap;background:var(--bg);border-right:0;border-bottom:1px solid var(--line);padding:10px max(16px,env(safe-area-inset-left,0px))}
+ nav .brand,nav .sub,nav ul ul{display:none} nav>ul>li{display:inline-block} nav a.top{margin:0 4px 0 0;font-size:13px}
+ main{padding:24px max(16px,env(safe-area-inset-right,0px)) 64px max(16px,env(safe-area-inset-left,0px))}
+ html{scroll-padding-top:56px} .hero h1{font-size:30px} td code{white-space:normal}
+}
+</style></head><body><div class="wrap">
+<nav aria-label="Documentation"><div class="brand"><code>velvet-align</code></div><div class="sub">Syllable timing for sing-along lyrics</div><ul><li><a href="#overview" class="top">Overview</a><ul><li><a href="#overview-your-audio-your-lyrics-license">Your audio, your lyrics license</a></li></ul></li><li><a href="#install" class="top">Install</a><ul><li><a href="#install-install-1">Install</a></li><li><a href="#install-models">Models</a></li><li><a href="#install-onnx-runtime">ONNX Runtime</a></li><li><a href="#install-build-options">Build options</a></li></ul></li><li><a href="#run" class="top">Run</a><ul><li><a href="#run-run-1">Run</a></li><li><a href="#run-fingerprint-a-file">Fingerprint a file</a></li><li><a href="#run-a-nights-set">A night's set</a></li><li><a href="#run-a-whole-music-library">A whole music library</a></li></ul></li><li><a href="#audio-features-and-model-research" class="top">Audio features and model research</a><ul><li><a href="#audio-features-and-model-research-audio-features-and-model-research-1">Audio features and model research</a></li></ul></li><li><a href="#in-velvet-and-other-apps" class="top">In Velvet and other apps</a><ul><li><a href="#in-velvet-and-other-apps-from-velvet-display">From Velvet Display</a></li><li><a href="#in-velvet-and-other-apps-in-an-app-velvet-display-arbiter">In an app (Velvet Display, Arbiter)</a></li></ul></li><li><a href="#output" class="top">Output</a><ul><li><a href="#output-output-1">Output</a></li></ul></li><li><a href="#third-party-licenses" class="top">Third-party licenses</a><ul><li><a href="#third-party-licenses-third-party-licenses-1">Third-party licenses</a></li></ul></li><li><a href="#contributing" class="top">Contributing</a><ul><li><a href="#contributing-contributing-1">Contributing</a></li><li><a href="#contributing-test">Test</a></li></ul></li></ul></nav>
+<main><div class="hero"><span class="pill">v0.7.0 &middot; MIT</span><h1>velvet-align</h1>
+<p>Times a song&rsquo;s lyrics syllable by syllable for sing-along captions, on the venue&rsquo;s own Mac, from audio the venue owns. Written in Rust: one program and one library, with the models in ONNX Runtime on the CPU. Nothing runs on a server and no audio leaves the Mac.</p>
+<pre class="install"><code>cargo install velvet-align</code></pre>
+<p class="links"><a href="https://github.com/lwm-luminx/velvet-align">GitHub</a> &middot; <a href="https://crates.io/crates/velvet-align">crates.io</a> &middot; <a href="https://docs.rs/velvet-align">API reference</a> &middot; <a href="https://github.com/lwm-luminx/velvet-align/releases">Releases</a> &middot; <a href="https://lwm-luminx.github.io/">All LWM Open Source</a></p></div>
+<section id="overview"><h2 class="sec-title">Overview</h2>
+<p>Times a song's lyrics syllable by syllable for <a href="https://audiencekit.com">Velvet Display</a>'s sing-along captions. It runs on the venue's own Mac, using an audio file of the song that the venue owns. Nothing runs on a server, and no audio leaves the Mac.</p>
+<p>velvet-align is open source under the <a href="https://github.com/lwm-luminx/velvet-align/blob/main/LICENSE">MIT license</a>. It is made by Love Wins Media, Inc. for AudienceKit, and its output format (<code>velvet-syllables/1</code>, below) is plain JSON that other players can read too.</p>
+<h3 id="overview-your-audio-your-lyrics-license">Your audio, your lyrics license</h3>
+<p>velvet-align is a timing tool, not a source of music or lyrics, and it does not license either one.</p>
+<ul>
+<li><strong>Audio.</strong> Run it only on recordings you own or are licensed to use. It reads a local file; it never streams, downloads or records music, and it doesn't time a streaming service's playback.</li>
+<li><strong>Lyrics.</strong> Showing a song's words on a screen in public needs a lyrics (and often a karaoke or sync) license from the publisher or a licensed provider, whatever tool did the timing. velvet-align uses words you give it, words from your own Musixmatch key under your Musixmatch terms, or words AudienceKit provides under its licenses. It never scrapes lyrics, and its timing files keep no words.</li>
+<li><strong>Your responsibility.</strong> Whether a venue may play a recording and show its words in public is between the venue, its performing-rights and lyric licenses, and the rights holders. This repository holds no lyrics or audio, and its tests use made-up lines.</li>
+</ul>
+<ol type="1">
+<li><strong>Vocal stem.</strong> Demucs (<code>htdemucs</code>) separates the vocals so the backing track doesn't disturb the alignment.</li>
+<li><strong>Forced alignment.</strong> A wav2vec2 character model (<code>facebook/wav2vec2-large-robust-ft-libri-960h</code>) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (<code>src/ctc.rs</code>). With line timing (an LRC file), each line is aligned inside its own window and checked against it.</li>
+<li><strong>Syllables.</strong> Words are split by English spelling rules, the same rules as StaffKit's <code>Syllabifier</code>. Given CMUdict's dictionary file (<code>--cmudict</code>, or <code>VELVET_ALIGN_CMUDICT</code>), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.</li>
+<li><strong>Confidence.</strong> Each syllable gets the mean probability of its letters. A line below 0.35 is flagged <code>mismatch</code>: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged <code>drift</code>.</li>
+</ol>
+<p>velvet-align is written in Rust: one program and one library, with no Python. The models run in <a href="https://onnxruntime.ai">ONNX Runtime</a>, on the CPU, and the audio is decoded in Rust (<a href="https://github.com/pdeljanov/Symphonia">Symphonia</a>: MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in <a href="https://github.com/lwm-luminx/velvet-align/tree/main/archive/python"><code>archive/python</code></a> in the repository ; the model conversion lives in <a href="https://github.com/lwm-luminx/velvet-align/blob/main/models/README.md"><code>models/</code></a>. Neither is part of the crates.io package.</p>
+</section><section id="install"><h2 class="sec-title">Install</h2>
+<h3 id="install-install-1">Install</h3>
+<div class="sourceCode" id="install-cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="install-cb1-1"><span class="ex">brew</span> install chromaprint                   <span class="co"># optional fpcalc for recording fingerprints</span></span>
+<span id="install-cb1-2"><span class="ex">cargo</span> install velvet-align                 <span class="co"># from crates.io; or --git https://github.com/lwm-luminx/velvet-align</span></span></code></pre></div>
+<p>As a Rust library: <code>cargo add velvet-align</code> (add <code>default-features = false</code> to leave out the models and audio decoding).</p>
+<p>The models (1.6 GB) are downloaded from Hugging Face into <code>~/Library/Application Support/velvet-align/models</code> the first time a song is timed (or into <code>--models</code>, or <code>VELVET_ALIGN_MODELS_DIR</code>).</p>
+<h3 id="install-models">Models</h3>
+<p>The models folder holds four files: <code>wav2vec2.onnx</code> and <code>wav2vec2.json</code>, and <code>htdemucs.onnx</code> and <code>htdemucs.json</code>. velvet-align downloads the two ONNX files, checks each against the SHA-256 pinned in <code>src/download.rs</code>, and writes the JSON beside it. Both are ONNX conversions of Meta's original weights, made by others and checked against the PyTorch originals before they were pinned:</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>File</th>
+<th>Model</th>
+<th>Converted by</th>
+<th>Checked against PyTorch</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>wav2vec2.onnx</code> (1.26 GB)</td>
+<td><a href="https://huggingface.co/facebook/wav2vec2-large-robust-ft-libri-960h"><code>facebook/wav2vec2-large-robust-ft-libri-960h</code></a></td>
+<td><a href="https://huggingface.co/darjusul/wav2vec2-ONNX-collection"><code>darjusul/wav2vec2-ONNX-collection</code></a></td>
+<td>the same letter in every frame; logits within 5.7e-3</td>
+</tr>
+<tr class="even">
+<td><code>htdemucs.onnx</code> (316 MB)</td>
+<td><code>htdemucs</code> (<a href="https://github.com/facebookresearch/demucs">facebookresearch/demucs</a>)</td>
+<td><a href="https://huggingface.co/StemSplitio/htdemucs-onnx"><code>StemSplitio/htdemucs-onnx</code></a></td>
+<td>within 1.2e-4 of <code>model(mix)</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The wav2vec2 model is the "robust" one: pretrained on noisy and varied speech (Libri-Light, Common Voice, Switchboard, Fisher) as well as audiobooks, then fine-tuned on LibriSpeech. On an 1894 cylinder recording it was about 11 times as confident as <code>wav2vec2-large-960h-lv60-self</code>, the model velvet-align used before, and as good on clean speech.</p>
+<p>An app can download the two ONNX files itself (Velvet Display and Arbiter do, to show progress): an ONNX file without its JSON whose SHA-256 is the pinned one is taken as it is, and velvet-align writes its JSON. A folder that holds the earlier exports of <code>wav2vec2-large-960h-lv60-self</code> and <code>htdemucs</code> is brought up to date. A folder whose JSON names another model is left alone, and <code>VELVET_ALIGN_NO_DOWNLOAD=1</code> uses the folder as it is, never downloading. <code>models/export_onnx.py</code> still exports the original PyTorch models (the JSON can rename the graph's input and output, and <code>htdemucs.json</code> without <code>"graph": "waveform"</code> means the network between Demucs's spectrogram and its inverse, which are then done in Rust):</p>
+<div class="sourceCode" id="install-cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="install-cb2-1"><span class="ex">python3</span> <span class="at">-m</span> venv /tmp/export <span class="kw">&amp;&amp;</span> <span class="ex">/tmp/export/bin/pip</span> install torch torchaudio <span class="st">&quot;transformers&lt;5&quot;</span> demucs onnx onnxruntime huggingface_hub</span>
+<span id="install-cb2-2"><span class="ex">/tmp/export/bin/python</span> models/export_onnx.py /path/to/models</span></code></pre></div>
+<h3 id="install-onnx-runtime">ONNX Runtime</h3>
+<p>The default build statically links ONNX Runtime using the <code>ort</code> crate's downloaded native binaries. The macOS arm64 release needs no separate Homebrew ONNX Runtime installation or Python interpreter. Audio model weights are separate files. The models run on the CPU by default. <code>--device coreml</code> is available for the alignment model; Demucs and the research embedding backends use the CPU.</p>
+<h3 id="install-build-options">Build options</h3>
+<p><code>cargo build --release</code> builds <code>velvet-align</code> and the library (<code>libvelvet_align.a</code> and <code>libvelvet_align.dylib</code>). Features: <code>models</code> (on by default: ONNX Runtime and audio decoding; without it the tool can identify, find words and <code>--dry-run</code>, but not time) and <code>mirror</code> (a local MusicBrainz mirror over PostgreSQL, <code>--musicbrainz-dsn</code>).</p>
+</section><section id="run"><h2 class="sec-title">Run</h2>
+<h3 id="run-run-1">Run</h3>
+<p>Velvet Display's setup (Sing-along lyrics › Syllable captions) shows the command with the song and folders filled in:</p>
+<div class="sourceCode" id="run-cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="run-cb1-1"><span class="ex">velvet-align</span> <span class="at">--audio</span> <span class="st">&quot;Defying Gravity.m4a&quot;</span> <span class="at">--title</span> <span class="st">&quot;Defying Gravity&quot;</span> <span class="at">--artist</span> <span class="st">&quot;Idina Menzel&quot;</span> <span class="dt">\</span></span>
+<span id="run-cb1-2">  <span class="at">--spotify-track</span> 4uLU6hMCjMI75M1A2tKUQC <span class="at">--lyrics-folder</span> <span class="st">&quot;.../Velvet Display/Lyrics&quot;</span> <span class="at">--out</span> <span class="st">&quot;.../Velvet Display/Timing&quot;</span></span></code></pre></div>
+<ul>
+<li><strong>Words.</strong> Taken from <code>--lyrics FILE</code> (LRC, TTML or text), else the venue's file in the Lyrics folder, else Musixmatch with <code>MUSIXMATCH_API_KEY</code>, else AudienceKit's (below). Musixmatch's words are used for the alignment and never written down by velvet-align. Lyrics are never scraped.</li>
+<li><strong>Words through AudienceKit.</strong> A Mac with no Musixmatch key gets the words through AudienceKit, which fetches them with its own key and keeps them. velvet-align signs in nowhere, so it leaves a request in <code>~/Library/Application Support/Velvet Display/Lyrics Requests</code> and Velvet Display (signed in with the music permission) answers it into <code>Lyrics Cache</code> (<code>&lt;key&gt;.lrc</code>, <code>&lt;key&gt;.txt</code>, or <code>&lt;key&gt;.none</code> when AudienceKit has none). A folder sweep waits for the answers at its end and times the songs whose words came; a single <code>--audio</code> run exits 3 and finds them next time. <code>--no-audiencekit</code> turns this off.</li>
+<li><strong>Identity.</strong> Read from the file's tags (ISRC, MusicBrainz recording ID, barcode), plus the Chromaprint fingerprint. With the <code>mirror</code> feature, pass <code>--musicbrainz-dsn</code> to look up the recording's works in a local MusicBrainz mirror. The AcoustID web service is free only for non-commercial use, so it isn't called.</li>
+<li><strong>Works.</strong> Medleys and covers can be given with <code>--work "title=Bring Him Home,kind=medley,start=0,end=105"</code>. Repeat it for each work. A mashup (overlapping works) is shown with attribution only.</li>
+</ul>
+<h3 id="run-fingerprint-a-file">Fingerprint a file</h3>
+<p>velvet-align has Chromaprint's fingerprint built in (a Rust port of its MIT-licensed parts, see <a href="https://github.com/lwm-luminx/velvet-align/blob/main/ACKNOWLEDGEMENTS.md">ACKNOWLEDGEMENTS.md</a>), so any project can fingerprint audio without <code>fpcalc</code>: from the command line, from Rust (<code>velvet_align::chromaprint</code>), or from C, Swift or anything with a C FFI (<code>velvet_align_fingerprint</code>).</p>
+<div class="sourceCode" id="run-cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="run-cb2-1"><span class="ex">velvet-align</span> <span class="at">--fingerprint</span> Song.flac              <span class="co"># {&quot;fingerprint&quot;: [...], &quot;compressed&quot;: &quot;AQAA...&quot;, &quot;duration&quot;: 215.3}</span></span>
+<span id="run-cb2-2"><span class="ex">velvet-align</span> <span class="at">--fingerprint</span> Song.flac <span class="at">--length</span> 0   <span class="co"># the whole file, for a timeline</span></span></code></pre></div>
+<div class="sourceCode" id="run-cb3"><pre class="sourceCode rust"><code class="sourceCode rust"><span id="run-cb3-1"><span class="kw">let</span> <span class="kw">mut</span> printer <span class="op">=</span> <span class="pp">velvet_align::chromaprint::Chromaprint::</span>new()<span class="op">;</span></span>
+<span id="run-cb3-2">printer<span class="op">.</span>consume(<span class="op">&amp;</span>samples_11025_hz_mono_i16)<span class="op">;</span></span>
+<span id="run-cb3-3"><span class="kw">let</span> compressed <span class="op">=</span> printer<span class="op">.</span>compressed()<span class="op">;</span> <span class="co">// what fpcalc prints and AcoustID takes</span></span></code></pre></div>
+<p>The raw values match <code>fpcalc -raw</code> bit for bit on the same 11025 Hz samples; from a file, velvet-align resamples with its own resampler (Chromaprint's is LGPL and isn't ported), so a few bits can differ, as between two encodings of one recording. Compare with <code>velvet_align::identity::similarity</code>.</p>
+<h3 id="run-a-nights-set">A night's set</h3>
+<p><code>--folder</code> times every audio file in a folder and its subfolders, one after another, loading the models once. Songs already timed with the same words and model are skipped, so the Mac can run it again as files arrive.</p>
+<div class="sourceCode" id="run-cb4"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="run-cb4-1"><span class="ex">velvet-align</span> <span class="at">--folder</span> ~/Music/Tonight <span class="at">--dry-run</span>                       <span class="co"># what would be timed</span></span>
+<span id="run-cb4-2"><span class="ex">velvet-align</span> <span class="at">--folder</span> ~/Music/Tonight</span>
+<span id="run-cb4-3"><span class="ex">velvet-align</span> <span class="at">--folder</span> ~/Music/Tonight <span class="at">--playlist</span> <span class="st">&quot;Sunday Set.csv&quot;</span> <span class="at">--missing</span> <span class="st">&quot;to buy.csv&quot;</span></span></code></pre></div>
+<ul>
+<li><strong>Songs.</strong> Each file's title, artist and ISRC come from its tags, else its name (<code>Artist - Title</code>, a leading track number dropped). A Spotify track ID anywhere in the name is used too.</li>
+<li><strong>Playlist.</strong> <code>--playlist</code> times only that playlist's tracks, in its order, with Spotify's names and track IDs, so Velvet Display finds the timing for the song Spotify is playing and shares it with other venues. It reads an Exportify CSV (<code>Track URI</code>, <code>Track Name</code>, <code>Artist Name(s)</code>, <code>ISRC</code>), a JSON track list (<code>spotifyTrackId</code>, <code>title</code>, <code>artist</code>, <code>isrc</code>, as in AudienceKit's media playlists), or text with one Spotify link a line. Each track takes the file with its Spotify ID in the name, else its ISRC, else its artist and title, else its title. <code>--missing</code> writes the tracks with no file to a CSV, a list of what to buy.</li>
+<li><strong>Result.</strong> One line per song timed, then a summary: timed, already timed, no lyrics, no audio, failed. A song that fails doesn't stop the rest; the exit code is 1 when any failed.</li>
+</ul>
+<h3 id="run-a-whole-music-library">A whole music library</h3>
+<p><code>--folder</code> works on a whole library too, not only a night's set, so songs are timed before anyone plays them:</p>
+<div class="sourceCode" id="run-cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="run-cb5-1"><span class="ex">velvet-align</span> <span class="at">--folder</span> ~/Music/Music/Media.localized <span class="at">--dry-run</span>    <span class="co"># what would be timed</span></span>
+<span id="run-cb5-2"><span class="ex">velvet-align</span> <span class="at">--folder</span> ~/Music/Music/Media.localized             <span class="co"># run it again whenever songs are added</span></span></code></pre></div>
+<ul>
+<li><strong>MusicBrainz.</strong> Each file is identified on MusicBrainz, in the same order as Velvet Display's Song window: its MusicBrainz tag, else its ISRC (the recording closest in length), else a search by artist and title (score 90 or more, length within 10 seconds). The recording's MBID, its works and how it performs them (cover, medley, live) go into the timing file. Velvet Display then shares the timing of a song with no Spotify track by its MBID, and any venue with the same recording finds it.</li>
+<li><strong>Rate limit.</strong> MusicBrainz is asked at most once a second, with a User-Agent that names the tool and audiencekit.com and no person. <code>--musicbrainz-server</code> points at a local mirror, which has no limit, and <code>--no-musicbrainz</code> turns this off.</li>
+<li><strong>What it remembers.</strong> The sweep keeps <code>.velvet-align/library.json</code> in the Timing folder, with each file's path, size and modification time. A file that was timed, and whose timing file is still there, is skipped without fetching its words again. MusicBrainz is asked about each file once. A file with no lyrics is tried again after a week. A replaced file starts over.</li>
+<li><strong>Older timings.</strong> A song timed before MusicBrainz knew it isn't timed again: its file takes the MBID and the name that goes with it.</li>
+<li><strong>Sharing.</strong> Velvet Display shares new timing files within a minute while it runs, signed in with the music permission. Songs with a Spotify track are shared by the track, and the rest by their MBID.</li>
+</ul>
+</section><section id="audio-features-and-model-research"><h2 class="sec-title">Audio features and model research</h2>
+<h3 id="audio-features-and-model-research-audio-features-and-model-research-1">Audio features and model research</h3>
+<p>The combined Rust pipeline runs feature extraction, lyric alignment, and melody extraction:</p>
+<div class="sourceCode" id="audio-features-and-model-research-cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="audio-features-and-model-research-cb1-1"><span class="ex">velvet-align</span> <span class="at">--folder</span> <span class="st">&quot;</span><span class="va">$HOME</span><span class="st">/Music/Velvet Lossless&quot;</span> <span class="at">--all</span> <span class="at">--sound-models</span> all <span class="at">--models</span> /path/to/research/models</span></code></pre></div>
+<p>Use <code>--features-only</code> to extract audio features without looking up lyrics. Use <code>--no-embeddings</code> for DSP alone, and <code>--no-separate</code> to measure the mix without downloading/running Demucs. Features include estimated tempo/beat grid, onsets, EBU R128 loudness, spectral statistics, and pitch/key estimates. The beat grid is a DSP estimate, not a trained downbeat detector.</p>
+<p><code>--sound-models clap2,beats,musicfm,clap</code> selects independent, versioned ONNX embeddings. <code>all</code> selects all four. BEATs is the <strong>provisional default</strong>, based on a small local research comparison; see <a href="https://github.com/lwm-luminx/velvet-align/blob/main/docs/AUDIO_RESEARCH.md">research results and setup</a>. BEATs and MusicFM require the locally exported artifacts; CLAP and CLAP2 have pinned downloads. The runtime and audio preprocessing are Rust; the optional developer export script uses Python once to produce ONNX files.</p>
+<p>Results are saved under the output directory's <code>Features/</code> folder. Unchanged successful features are cached independently of lyric timing. Partial model successes survive failures and retries. <code>--force</code> recomputes them. This pipeline produces audio features and embeddings; it does not implement lyric-topic embeddings, prose summaries, or AudienceKit worker reporting.</p>
+</section><section id="in-velvet-and-other-apps"><h2 class="sec-title">In Velvet and other apps</h2>
+<h3 id="in-velvet-and-other-apps-from-velvet-display">From Velvet Display</h3>
+<p>Velvet Display is sandboxed, so it can't start the aligner itself. Run the aligner once in the background instead:</p>
+<div class="sourceCode" id="in-velvet-and-other-apps-cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="in-velvet-and-other-apps-cb1-1"><span class="ex">velvet-align</span> <span class="at">--install-agent</span>      <span class="co"># a launchd agent: runs now and at every login</span></span>
+<span id="in-velvet-and-other-apps-cb1-2"><span class="ex">velvet-align</span> <span class="at">--uninstall-agent</span>    <span class="co"># stops and removes it</span></span></code></pre></div>
+<p>Then <strong>Time These Songs</strong> (setup, Music folder) or <strong>Display › Time a Folder of Songs…</strong> hands it a folder:</p>
+<ul>
+<li>Velvet Display writes a job to <code>Velvet Display/Timing Jobs</code>.</li>
+<li>The agent times the folder's songs and keeps <code>&lt;job&gt;.status.json</code> up to date. Velvet Display shows progress from it.</li>
+<li>Whenever a song is marked as badly timed, the agent goes through the folders it has already timed again, so that song is timed the other way.</li>
+<li>Log: <code>~/Library/Logs/velvet-align.log</code>.</li>
+</ul>
+<p><code>--install-agent</code> remembers <code>--out</code>, <code>--models</code>, <code>--cmudict</code>, <code>--lyrics-folder</code>, <code>--no-separate</code> and <code>--no-musicbrainz</code> for the agent.</p>
+<h3 id="in-velvet-and-other-apps-in-an-app-velvet-display-arbiter">In an app (Velvet Display, Arbiter)</h3>
+<p>The library has a small C interface (<code>include/velvet_align.h</code>), so an app can time songs itself, with no Python and no separate program. Requests and answers are JSON:</p>
+<div class="sourceCode" id="in-velvet-and-other-apps-cb2"><pre class="sourceCode c"><code class="sourceCode c"><span id="in-velvet-and-other-apps-cb2-1"><span class="dt">char</span> <span class="op">*</span>answer <span class="op">=</span> velvet_align_time_song<span class="op">(</span><span class="st">&quot;{</span><span class="sc">\&quot;</span><span class="st">audio</span><span class="sc">\&quot;</span><span class="st">: </span><span class="sc">\&quot;</span><span class="st">/path/song.m4a</span><span class="sc">\&quot;</span><span class="st">, </span><span class="sc">\&quot;</span><span class="st">lyricsFile</span><span class="sc">\&quot;</span><span class="st">: </span><span class="sc">\&quot;</span><span class="st">/path/song.lrc</span><span class="sc">\&quot;</span><span class="st">, &quot;</span></span>
+<span id="in-velvet-and-other-apps-cb2-2">                                      <span class="st">&quot;</span><span class="sc">\&quot;</span><span class="st">out</span><span class="sc">\&quot;</span><span class="st">: </span><span class="sc">\&quot;</span><span class="st">/path/Timing</span><span class="sc">\&quot;</span><span class="st">, </span><span class="sc">\&quot;</span><span class="st">models</span><span class="sc">\&quot;</span><span class="st">: </span><span class="sc">\&quot;</span><span class="st">/path/models</span><span class="sc">\&quot;</span><span class="st">}&quot;</span><span class="op">);</span></span>
+<span id="in-velvet-and-other-apps-cb2-3"><span class="co">/* {&quot;outcome&quot;: &quot;timed&quot;, &quot;file&quot;: &quot;.../&lt;key&gt;.json&quot;, &quot;message&quot;: &quot;...&quot;, &quot;document&quot;: {...the timing file...}} */</span></span>
+<span id="in-velvet-and-other-apps-cb2-4">velvet_align_free_string<span class="op">(</span>answer<span class="op">);</span></span></code></pre></div>
+<ul>
+<li><code>velvet_align_time_song</code>: one song. The words can be a file (<code>lyricsFile</code>) or the lines themselves (<code>lines</code>, with <code>times</code> for line timing), so an app can hand over words it already has. The answer carries the timing document.</li>
+<li><code>velvet_align_time_folder</code>: a folder or a playlist, with a progress callback as each song starts and ends.</li>
+<li><code>velvet_align_fingerprint</code>: a file's Chromaprint fingerprint (<code>{"audio": path, "seconds"?: 120}</code> to the raw sub-fingerprints, the compressed form <code>fpcalc</code> prints, and the duration), computed in process, for a sandboxed app that can't run <code>fpcalc</code>. It doesn't wait for timing running on another thread.</li>
+<li>The models are loaded on the first song and kept for the next. Every string returned is freed with <code>velvet_align_free_string</code>.</li>
+</ul>
+<p>Link <code>libvelvet_align.a</code> (with the system libraries <code>cargo rustc --release --lib --crate-type staticlib -- --print native-static-libs</code> lists), and ship <code>libonnxruntime.dylib</code> in the app's <code>Frameworks</code>. A sandboxed app needs read access to the audio and models and write access to the Timing folder; it reaches MusicBrainz only with the network client entitlement (or pass <code>noMusicbrainz</code>).</p>
+</section><section id="output"><h2 class="sec-title">Output</h2>
+<h3 id="output-output-1">Output</h3>
+<p>The tool writes one Velvet JSON file (<code>velvet-syllables/1</code>) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.</p>
+<p>The file keeps times and line digests, never the words. Velvet Display joins the words back in at show time. When the words are the venue's own (from its LRC or TTML files), a TTML copy is also written beside the JSON for other players to use.</p>
+</section><section id="third-party-licenses"><h2 class="sec-title">Third-party licenses</h2>
+<h3 id="third-party-licenses-third-party-licenses-1">Third-party licenses</h3>
+<p>Every project velvet-align ports code from, every model it runs and the data it reads are credited in <a href="https://github.com/lwm-luminx/velvet-align/blob/main/ACKNOWLEDGEMENTS.md">ACKNOWLEDGEMENTS.md</a>; the notices of the code it ports are in <a href="https://github.com/lwm-luminx/velvet-align/blob/main/LICENSE">LICENSE</a>.</p>
+<p>velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust dependencies are all permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 for webpki-roots' certificate list) except these:</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Component</th>
+<th>Used for</th>
+<th>License</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Symphonia</td>
+<td>decoding audio</td>
+<td>MPL-2.0 (file-level copyleft: changes to its own files stay MPL; linking is fine)</td>
+</tr>
+<tr class="even">
+<td>ONNX Runtime (loaded at run time, not linked)</td>
+<td>running the models</td>
+<td>MIT</td>
+</tr>
+<tr class="odd">
+<td>Demucs <code>htdemucs</code> weights (downloaded, not bundled)</td>
+<td>the vocal stem</td>
+<td>MIT</td>
+</tr>
+<tr class="even">
+<td><code>facebook/wav2vec2-large-robust-ft-libri-960h</code> weights (downloaded, not bundled)</td>
+<td>letter probabilities</td>
+<td>Apache-2.0</td>
+</tr>
+<tr class="odd">
+<td>Chromaprint <code>fpcalc</code> (Homebrew, run as a separate program)</td>
+<td>the recording's fingerprint</td>
+<td>LGPL-2.1</td>
+</tr>
+<tr class="even">
+<td>Chromaprint's MIT-licensed parts (chroma, filters, classifiers, compressor), ported to Rust in <code>src/chromaprint.rs</code></td>
+<td>the in-process fingerprint (<code>velvet_align_fingerprint</code>)</td>
+<td>MIT, Copyright (C) 2010-2016 Lukas Lalinsky (notice in <code>LICENSE</code>); its LGPL resampler is not ported</td>
+</tr>
+<tr class="odd">
+<td>CMUdict dictionary file (optional, <code>--cmudict</code>)</td>
+<td>syllable counts</td>
+<td>BSD-2-Clause</td>
+</tr>
+<tr class="even">
+<td>PyTorch, transformers, Demucs (only to export the models, <code>models/</code>)</td>
+<td>making the ONNX files</td>
+<td>BSD-style, Apache-2.0, MIT</td>
+</tr>
+</tbody>
+</table></div>
+<p>The Python tool's GPL extras (mutagen for tags, the cmudict package) are gone: tags are read with lofty (MIT/Apache-2.0), and CMUdict is read from its dictionary file. <code>cargo license</code> lists every dependency. The AcoustID web service is free only for non-commercial use, so velvet-align never calls it. MusicBrainz data is CC0 (core data).</p>
+</section><section id="contributing"><h2 class="sec-title">Contributing</h2>
+<h3 id="contributing-contributing-1">Contributing</h3>
+<p>Issues and pull requests are welcome. Please keep copyrighted lyrics and audio out of issues, tests and fixtures: use made-up lines, or add a public domain song to <code>tests/public_domain/songs.json</code> by its source.</p>
+<h3 id="contributing-test">Test</h3>
+<div class="sourceCode" id="contributing-cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="contributing-cb1-1"><span class="ex">cargo</span> test</span></code></pre></div>
+<p>The tests need no models: the aligner runs on made-up probabilities and a stand-in for the models. They use made-up lines, plus real public domain songs that are never committed: <code>tests/public_domain/songs.json</code> lists each song's source (words from Wikisource, recordings from Wikimedia Commons, US public domain) and its sha256, and <code>examples/fetch_public_domain.rs</code> downloads them into <code>tests/public_domain/.cache/</code>. Without them those tests pass without checking anything, and say so.</p>
+<div class="sourceCode" id="contributing-cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="contributing-cb2-1"><span class="ex">cargo</span> run <span class="at">--example</span> fetch_public_domain                    <span class="co"># words and recordings, checked against songs.json</span></span>
+<span id="contributing-cb2-2"><span class="ex">cargo</span> test                                                 <span class="co"># the model-free tests, public domain songs included</span></span>
+<span id="contributing-cb2-3"><span class="va">VELVET_ALIGN_MODELS</span><span class="op">=</span>1 <span class="ex">cargo</span> test <span class="at">--release</span> <span class="at">--test</span> public_domain_models <span class="at">--</span> <span class="at">--nocapture</span>   <span class="co"># end to end with the models</span></span></code></pre></div>
+<p>The end-to-end run times each public domain recording against the vocal stem and the whole mix, and checks that the lines come in order, at least 80% of them unflagged. A song with <code>reference.line_starts</code> in songs.json (measured by ear) is also checked to within half a second. To add a song, add its Wikisource page and Commons file to songs.json, then <code>cargo run --example fetch_public_domain -- --pin</code> and review the diff.</p>
+<p>To check the Rust tool against the Python one on the same song, time it with both and compare: <code>python archive/python/compare_timing.py python.json rust.json</code>.</p>
+</section>
+<footer class="doc-footer">
+<p><strong>Love Wins Media Open Source</strong> &middot; <a href="https://lwm-luminx.github.io/">Directory</a> &middot; <a href="https://lwm-luminx.github.io/velvet-align/">velvet-align</a> &middot; <a href="https://lwm-luminx.github.io/diverse_shuffle/">diverse_shuffle</a> &middot; <a href="https://lwm-luminx.github.io/retcon/">retcon</a> &middot; <a href="https://lwm-luminx.github.io/graph_query/">graph_query</a> &middot; <a href="https://garagerag.app/">Garage RAG</a></p>
+<p>MIT Licensed by <a href="https://lovewins.media">Love Wins Media, Inc.</a> &middot; <a href="https://audiencekit.com/open-source/">AudienceKit Open Source</a> &middot; <a href="https://github.com/lwm-luminx">GitHub</a> &middot; <a href="llms.txt">llms.txt</a> &middot; <a href="sitemap.xml">Sitemap</a></p>
+</footer>
+</main></div>
+<script>
+const links=[...document.querySelectorAll('nav a')];const map=new Map(links.map(a=>[a.getAttribute('href').slice(1),a]));
+const obs=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){const id=e.target.id;let a=map.get(id);if(!a)return;links.forEach(l=>l.classList.remove('active'));a.classList.add('active');const top=a.closest('nav>ul>li')?.querySelector('a.top');if(top&&top!==a)top.classList.add('active');}})},{rootMargin:'0px 0px -75% 0px'});
+document.querySelectorAll('section,section h3').forEach(el=>{if(el.id)obs.observe(el)});
+</script></body></html>
