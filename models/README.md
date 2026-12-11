@@ -18,7 +18,7 @@ Both are MIT licensed, like the rest of velvet-align.
 | Model | Upstream | Weights' terms | Published here |
 | --- | --- | --- | --- |
 | wav2vec2 | [`facebook/wav2vec2-large-robust-ft-libri-960h`](https://huggingface.co/facebook/wav2vec2-large-robust-ft-libri-960h): pretrained on Libri-Light, CommonVoice, Switchboard and Fisher; fine-tuned on LibriSpeech 960h | Apache-2.0 (Meta's model card) | Yes: Apache-2.0 allows redistributing a modified form with the license, a notice of the change, and attribution |
-| htdemucs | [facebookresearch/demucs](https://github.com/facebookresearch/demucs): trained on MUSDB HQ and 800 more songs | Code MIT; the README says the weights' license "is not clear" (MUSDB holds research-only tracks) | Only with `--include-htdemucs`, after Love Wins Media decides |
+| htdemucs | [facebookresearch/demucs](https://github.com/facebookresearch/demucs): trained on MUSDB HQ and 800 more songs | Code MIT; the README says the weights' license "is not clear" (MUSDB holds research-only tracks) | No: the apps keep downloading StemSplitio's conversion (Rick, 2026-12-11); a private backup only (`--backup-htdemucs`). `--include-htdemucs` exists if that changes |
 
 ## Publishing (on a Mac, once per model change)
 
@@ -39,5 +39,13 @@ Both are MIT licensed, like the rest of velvet-align.
    /tmp/convert/bin/python models/publish.py /tmp/velvet-align-models
    ```
 
-4. Put the printed URL (pinned to the upload's revision), SHA-256 and size into `src/download.rs` and staff-kit's
+4. Optional, only if Love Wins Media decides to: keep a private backup of htdemucs (the file velvet-align already
+   downloaded, unchanged; never served). Not done for now (Rick, 2026-12-11: don't host htdemucs ourselves).
+
+   ```sh
+   /tmp/convert/bin/python models/publish.py /tmp/velvet-align-models --dry-run \
+     --backup-htdemucs ~/Library/Application\ Support/velvet-align/models/htdemucs.onnx
+   ```
+
+5. Put the printed URL (pinned to the upload's revision), SHA-256 and size into `src/download.rs` and staff-kit's
    `swift/Sources/VelvetAlign/VelvetAlignModels.swift`, run the model tests, and release.

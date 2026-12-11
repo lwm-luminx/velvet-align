@@ -8,6 +8,8 @@ checkpoint, the conversion script and its checks. Then prints the pins for src/d
     python models/publish.py /path/to/models                # uploads wav2vec2
 
 htdemucs is left out unless --include-htdemucs is given: its weights' license is not clear (see models/README.md).
+Instead, --backup-htdemucs FILE keeps a copy of the htdemucs.onnx velvet-align pins (StemSplitio's) in a PRIVATE
+repository, never served to anyone, so the apps can be switched quickly if the public file disappears.
 MIT licensed, like the rest of velvet-align."""
 
 from __future__ import annotations
@@ -130,6 +132,31 @@ def stage(folder: Path, name: str, spec: dict, commit: str) -> Path:
     return out
 
 
+HTDEMUCS_PIN = "68d0bf16428ef66e692cdff8a9ccf28f1ef3f69440d57e58605a4cc55fcc5e74"  # src/download.rs HTDEMUCS
+
+
+def backup_htdemucs(file: Path, organization: str) -> None:
+    """Uploads StemSplitio's htdemucs.onnx, unchanged, to a private repository, after checking it is the pinned file."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    with file.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != HTDEMUCS_PIN:
+        raise SystemExit(f"{file} is not the pinned htdemucs.onnx ({digest.hexdigest()})")
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    repository = f"{organization}/htdemucs-onnx-backup"
+    api.create_repo(repository, repo_type="model", private=True, exist_ok=True)
+    if not api.model_info(repository).private:
+        raise SystemExit(f"{repository} is public; make it private before backing up to it")
+    info = api.upload_file(path_or_fileobj=str(file), path_in_repo="htdemucs.onnx", repo_id=repository,
+                           commit_message="Private backup of StemSplitio/htdemucs-onnx's htdemucs.onnx, unchanged")
+    print(f"Backed up to private {repository} at {info.oid}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("models", type=Path, help="the folder export_onnx.py wrote")
@@ -137,7 +164,11 @@ def main() -> None:
     parser.add_argument("--include-htdemucs", action="store_true",
                         help="also publish htdemucs, whose weights' license is not clear")
     parser.add_argument("--dry-run", action="store_true", help="write the repository folders, upload nothing")
+    parser.add_argument("--backup-htdemucs", type=Path, metavar="FILE",
+                        help="keep the pinned htdemucs.onnx in a private repository (not published)")
     args = parser.parse_args()
+    if args.backup_htdemucs:
+        backup_htdemucs(args.backup_htdemucs, args.organization)
     commit = git_commit()
     dirty = subprocess.run(["git", "status", "--porcelain", "--", "export_onnx.py", "publish.py"], cwd=HERE,
                            capture_output=True, text=True, check=True).stdout.strip()
