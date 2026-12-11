@@ -17,7 +17,7 @@ velvet-align is a timing tool, not a source of music or lyrics, and it does not 
 3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. Given CMUdict's dictionary file (`--cmudict`, or `VELVET_ALIGN_CMUDICT`), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
 4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
 
-velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in [`archive/python`](https://github.com/lwm-luminx/velvet-align/tree/main/archive/python) in the repository (it exports the models, below); it isn't part of the crates.io package.
+velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in [`archive/python`](https://github.com/lwm-luminx/velvet-align/tree/main/archive/python) in the repository ; the model conversion lives in [`models/`](models/README.md). Neither is part of the crates.io package.
 
 ## Install
 
@@ -41,11 +41,11 @@ The models folder holds four files: `wav2vec2.onnx` and `wav2vec2.json`, and `ht
 
 The wav2vec2 model is the "robust" one: pretrained on noisy and varied speech (Libri-Light, Common Voice, Switchboard, Fisher) as well as audiobooks, then fine-tuned on LibriSpeech. On an 1894 cylinder recording it was about 11 times as confident as `wav2vec2-large-960h-lv60-self`, the model velvet-align used before, and as good on clean speech.
 
-An app can download the two ONNX files itself (Velvet Display and Arbiter do, to show progress): an ONNX file without its JSON whose SHA-256 is the pinned one is taken as it is, and velvet-align writes its JSON. A folder that holds the earlier exports of `wav2vec2-large-960h-lv60-self` and `htdemucs` is brought up to date. A folder whose JSON names another model is left alone, and `VELVET_ALIGN_NO_DOWNLOAD=1` uses the folder as it is, never downloading. `archive/python/export_onnx.py` still exports the original PyTorch models (the JSON can rename the graph's input and output, and `htdemucs.json` without `"graph": "waveform"` means the network between Demucs's spectrogram and its inverse, which are then done in Rust):
+An app can download the two ONNX files itself (Velvet Display and Arbiter do, to show progress): an ONNX file without its JSON whose SHA-256 is the pinned one is taken as it is, and velvet-align writes its JSON. A folder that holds the earlier exports of `wav2vec2-large-960h-lv60-self` and `htdemucs` is brought up to date. A folder whose JSON names another model is left alone, and `VELVET_ALIGN_NO_DOWNLOAD=1` uses the folder as it is, never downloading. `models/export_onnx.py` still exports the original PyTorch models (the JSON can rename the graph's input and output, and `htdemucs.json` without `"graph": "waveform"` means the network between Demucs's spectrogram and its inverse, which are then done in Rust):
 
 ```sh
-python3 -m venv /tmp/export && /tmp/export/bin/pip install torch torchaudio "transformers<5" demucs onnx onnxruntime
-/tmp/export/bin/python archive/python/export_onnx.py /path/to/models
+python3 -m venv /tmp/export && /tmp/export/bin/pip install torch torchaudio "transformers<5" demucs onnx onnxruntime huggingface_hub
+/tmp/export/bin/python models/export_onnx.py /path/to/models
 ```
 
 ### ONNX Runtime
@@ -190,7 +190,7 @@ velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust 
 | Chromaprint `fpcalc` (Homebrew, run as a separate program) | the recording's fingerprint | LGPL-2.1 |
 | Chromaprint's MIT-licensed parts (chroma, filters, classifiers, compressor), ported to Rust in `src/chromaprint.rs` | the in-process fingerprint (`velvet_align_fingerprint`) | MIT, Copyright (C) 2010-2016 Lukas Lalinsky (notice in `LICENSE`); its LGPL resampler is not ported |
 | CMUdict dictionary file (optional, `--cmudict`) | syllable counts | BSD-2-Clause |
-| PyTorch, transformers, Demucs (only to export the models, `archive/python`) | making the ONNX files | BSD-style, Apache-2.0, MIT |
+| PyTorch, transformers, Demucs (only to export the models, `models/`) | making the ONNX files | BSD-style, Apache-2.0, MIT |
 
 The Python tool's GPL extras (mutagen for tags, the cmudict package) are gone: tags are read with lofty (MIT/Apache-2.0), and CMUdict is read from its dictionary file. `cargo license` lists every dependency. The AcoustID web service is free only for non-commercial use, so velvet-align never calls it. MusicBrainz data is CC0 (core data).
 

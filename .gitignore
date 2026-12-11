@@ -9,3 +9,8 @@ tests/public_domain/.cache/
 /dist
 /*.tar.gz
 /checksums.sha256
+
+# Model conversion output
+/model-files
+/models/publish/
+/models/*.onnx
