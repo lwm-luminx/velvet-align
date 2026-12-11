@@ -3,7 +3,7 @@
 //! (`facebook/wav2vec2-large-robust-ft-libri-960h`) for per-frame letter probabilities. No Python.
 //!
 //! The models folder holds what [`crate::download`] fetches from Hugging Face the first time (or what
-//! `archive/python/export_onnx.py` writes from the original PyTorch models):
+//! `models/export_onnx.py` writes from the original PyTorch models):
 //!
 //! - `wav2vec2.onnx` (`input_values` [1, samples] -> `logits` [1, frames, vocabulary]; the JSON's `input` and
 //!   `output` rename them) and `wav2vec2.json` (`{"vocabulary": {"<pad>": 0, "|": 4, "E": 5, ...},

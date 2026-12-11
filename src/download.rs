@@ -4,7 +4,7 @@
 //!
 //! - wav2vec2: `facebook/wav2vec2-large-robust-ft-libri-960h` (Apache-2.0), converted by
 //!   `darjusul/wav2vec2-ONNX-collection`. Same letter as PyTorch in every frame; logits within 5.7e-3.
-//! - Demucs: `htdemucs` (MIT), converted by `StemSplitio/htdemucs-onnx`: the whole model, waveform in and stems out
+//! - Demucs: `htdemucs` (code MIT; the weights' license is not clear, see models/README.md), converted by `StemSplitio/htdemucs-onnx`: the whole model, waveform in and stems out
 //!   (its STFT and inverse inside the graph). Within 1.2e-4 of PyTorch's `model(mix)` on a 7.8 s segment.
 //!
 //! A folder holding other models (its JSON names another `model`) is left alone; one holding the earlier exports of

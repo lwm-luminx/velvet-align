@@ -4,7 +4,7 @@ velvet-align was a Python package (PyTorch, Demucs, transformers) until version 
 repository's top level), so Velvet Display and Arbiter run it with no Python. This folder keeps the Python tool as it
 was, for reference and for two jobs:
 
-- `export_onnx.py` makes the ONNX models the Rust tool runs (see the top-level README's Models section).
+- `export_onnx.py` moved to `models/export_onnx.py`, the maintained conversion (see `models/README.md`).
 - `compare_timing.py` compares a timing file from the Python tool with one from the Rust tool on the same song.
 
 The package itself still installs and runs from here (`pip install -e "archive/python[all]"`), with its own tests

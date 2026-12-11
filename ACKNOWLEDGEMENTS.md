@@ -19,11 +19,12 @@ texts are in [LICENSE](LICENSE), after velvet-align's own.
 ## Models velvet-align runs
 
 velvet-align bundles no models. It downloads these the first time they're needed and checks each against a pinned
-SHA-256 (`src/download.rs`).
+SHA-256 (`src/download.rs`). `models/export_onnx.py` (MIT) converts them from Meta's own checkpoints, and
+`models/publish.py` publishes the conversion with its license and notices (see [models/README.md](models/README.md)).
 
 | Model | Used for | License |
 | --- | --- | --- |
-| `htdemucs` (Meta), ONNX conversion by [StemSplitio/htdemucs-onnx](https://huggingface.co/StemSplitio/htdemucs-onnx) | the vocal stem | MIT |
+| `htdemucs` (Meta), ONNX conversion by [StemSplitio/htdemucs-onnx](https://huggingface.co/StemSplitio/htdemucs-onnx) | the vocal stem | Code MIT; the weights' license is not clear (Demucs's README: trained on MUSDB HQ, which holds research-only tracks, and 800 more songs) |
 | [`facebook/wav2vec2-large-robust-ft-libri-960h`](https://huggingface.co/facebook/wav2vec2-large-robust-ft-libri-960h) (Meta), ONNX conversion by `darjusul/wav2vec2-ONNX-collection` | letter probabilities for forced alignment | Apache-2.0 |
 | CLAP (LAION) and the research set (CLAP2, BEATs, MusicFM), optional sound embeddings | `--features` | Apache-2.0, MIT; notices in [licenses/](licenses/) |
 
