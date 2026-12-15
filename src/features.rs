@@ -57,6 +57,7 @@ pub fn attach_to_timing(document: &mut Value, audio: &Path, out: &Path) {
     if document["pitch"].is_null() && analysis["pitch"].is_object() {
         document["pitch"] = analysis["pitch"].clone();
     }
+    crate::timing::trim_silence(document);
 }
 
 fn refresh_timing(audio: &Path, out: &Path, library: Option<&Library>) -> Result<(), String> {
@@ -69,9 +70,7 @@ fn refresh_timing(audio: &Path, out: &Path, library: Option<&Library>) -> Result
     let original = document.clone();
     attach_to_timing(&mut document, audio, out);
     if original != document {
-        let temporary = path.with_extension("partial");
-        std::fs::write(&temporary, crate::timing::to_json_text(&document)).map_err(|e| e.to_string())?;
-        std::fs::rename(temporary, path).map_err(|e| e.to_string())?;
+        crate::atomic::write(&path, document.to_string()).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -134,9 +133,7 @@ pub fn extract(
         "source": {"path": std::fs::canonicalize(&song.audio).unwrap_or_else(|_| song.audio.clone()), "stamp": input_stamp},
         "recording": recording.to_json(), "analysis": analysis});
     std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
-    let partial = target.with_extension("partial");
-    std::fs::write(&partial, crate::timing::to_json_text(&doc)).map_err(|e| e.to_string())?;
-    std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+    crate::atomic::write(&target, crate::timing::to_json_text(&doc)).map_err(|e| e.to_string())?;
     refresh_timing(&song.audio, &options.out(), library)?;
     println!("Audio features: {}", target.display());
     if let Some(errors) = errors {

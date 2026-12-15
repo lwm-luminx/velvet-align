@@ -199,7 +199,9 @@ pub fn timed_lines(words: &Lyrics, aligned: &[Vec<timing::CharTime>]) -> Vec<Lin
         .enumerate()
         .map(|(i, (line, chars))| {
             let following = words.times[i + 1..].iter().find_map(|t| *t);
-            timing::syllable_line(line, chars, words.times[i], following, None)
+            let mut timed = timing::syllable_line(line, chars, words.times[i], following, None);
+            timed.syllables = timing::display_points(timed.syllables);
+            timed
         })
         .collect()
 }
@@ -343,7 +345,13 @@ impl Session {
         if !self.options.force && !target.exists() && recording.key() != before.key() {
             relabel(&out.join(timing::file_name(&before, &words.lines, model)), &target, &recording);
         }
-        if target.exists() && !self.options.force {
+        if !self.options.force
+            && let Ok(bytes) = std::fs::read(&target)
+            && let Ok(doc) = serde_json::from_slice::<Value>(&bytes)
+            && doc.is_object()
+            && (doc["qualityVersion"] == 2 || doc.get("alignmentInput").is_none())
+            && words.matches_cache(&doc)
+        {
             if let Some(library) = library {
                 library.update(&song.audio, &[("timed", json!(file_name_of(&target)))]);
             }
@@ -387,7 +395,7 @@ pub fn relabel(earlier: &Path, target: &Path, recording: &Recording) {
         merged.insert("spotifyTrackIds".into(), json!(ids));
     }
     document["recording"] = Value::Object(merged);
-    if std::fs::write(target, timing::to_json_text(&document)).is_err() {
+    if crate::atomic::write(target, document.to_string()).is_err() {
         return;
     }
     let _ = std::fs::remove_file(earlier);
@@ -456,31 +464,39 @@ pub fn write_with_stems(
         rhythm,
         &model,
     );
+    document["alignmentInput"] = json!(job.words.input_hash());
+    if job.words.source == "audiencekit" {
+        document["fromAudienceKit"] = json!(true);
+    }
     if let Some(out) = job.target.parent() {
         crate::features::attach_to_timing(&mut document, &job.audio, out);
     }
-    std::fs::write(&job.target, timing::to_json_text(&document))
-        .map_err(|e| format!("{}: {e}", job.target.display()))?;
+    // JSON is the cache hit marker, so publish it only after any companion file.
     if job.words.venue_owned {
         let ttml = timing::ttml(&job.words.lines, lines, Some(&job.recording.title), job.recording.artist.as_deref());
-        std::fs::write(job.target.with_extension("ttml"), ttml).map_err(|e| e.to_string())?;
+        crate::atomic::write(&job.target.with_extension("ttml"), ttml).map_err(|e| e.to_string())?;
     }
+    crate::atomic::write(&job.target, document.to_string()).map_err(|e| format!("{}: {e}", job.target.display()))?;
     if let Some(request) = &job.redo {
         request.done();
     }
-    let flagged = lines.iter().filter(|l| l.flag.is_some()).count();
+    let quality = timing::Quality::measure(lines);
+    let score = match quality.quality_score {
+        Some(score) => format!(
+            "quality {score}/100{}, {} mismatch, {} drift",
+            if quality.poor_quality == Some(true) { " (poor)" } else { "" },
+            quality.mismatch_lines,
+            quality.drift_lines
+        ),
+        None => "quality unavailable".into(),
+    };
     let redo = match (job.redo.is_some(), job.separate) {
         (true, Some(true)) => "Timed again against the vocal stem: ",
         (true, _) => "Timed again against the whole mix: ",
         _ => "",
     };
     let key_note = melody.map(|m| format!(" [{} -> {}]", m.detected_key, m.target_key)).unwrap_or_default();
-    Ok(format!(
-        "{redo}Timed {} lines{key_note}{}: {}",
-        lines.iter().filter(|l| !l.syllables.is_empty()).count(),
-        if flagged > 0 { format!(", {flagged} flagged to check") } else { String::new() },
-        job.target.display()
-    ))
+    Ok(format!("{redo}Timed {} lines{key_note}, {score}: {}", quality.sung_lines, job.target.display()))
 }
 
 /// `run_batch`'s answer when [`request_stop`] ended it early.
@@ -522,6 +538,7 @@ pub fn run_batch(
     let out = session.options.out();
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut library = Library::open(&out);
+    let local = lyrics::Folder::new(&session.options.lyrics_folder.clone().unwrap_or_else(|| default_folder("Lyrics")));
     let mut results: HashMap<String, Vec<String>> = HashMap::new();
     let mut requested: Vec<Song> = vec![];
     let identifying = !(session.options.no_musicbrainz || session.options.musicbrainz_dsn.is_some());
@@ -565,7 +582,24 @@ pub fn run_batch(
             let skipped = if session.options.force {
                 None
             } else {
-                library.skip_with_model(&song.audio, &out, identifying, &model)
+                library.skip_if_current(&song.audio, &out, identifying, &model, |doc| {
+                    if doc.get("alignmentInput").is_some() && doc["qualityVersion"] != 2 {
+                        return false;
+                    }
+                    let r = &doc["recording"];
+                    let ids: Vec<String> = serde_json::from_value(r["spotifyTrackIds"].clone()).unwrap_or_default();
+                    if let Some(words) = local.lookup(r["title"].as_str(), r["artist"].as_str(), &ids) {
+                        return words.matches_cache(doc);
+                    }
+                    if !session.options.no_audiencekit
+                        && doc["fromAudienceKit"] == true
+                        && let Ok(recording) = serde_json::from_value::<Recording>(r.clone())
+                        && let Some(Cached::Words(words)) = session.proxy.cached(&recording)
+                    {
+                        return words.matches_cache(doc);
+                    }
+                    true
+                })
             };
             if let Some(skipped) = skipped {
                 return Ok(skipped.to_string());

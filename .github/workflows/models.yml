@@ -34,3 +34,7 @@ jobs:
           VELVET_ALIGN_MODELS: "1"
           VELVET_ALIGN_MODELS_DIR: ${{ github.workspace }}/model-files
           ORT_DYLIB_PATH: /opt/homebrew/lib/libonnxruntime.dylib
+      - name: Check onset accuracy on generated clips
+        run: python3 tests/accuracy.py --no-separate --check
+        env:
+          VELVET_ALIGN_MODELS_DIR: ${{ github.workspace }}/model-files

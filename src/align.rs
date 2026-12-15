@@ -46,21 +46,6 @@ pub fn tokens(line: &str, vocabulary: &dyn Tokens) -> Vec<(usize, Option<usize>)
     out
 }
 
-fn chars(spans: &[ctc::TokenSpan], line: &[(usize, Option<usize>)], frame_seconds: f64, first: usize) -> Vec<CharTime> {
-    spans
-        .iter()
-        .zip(line)
-        .filter_map(|(span, (_, index))| {
-            index.map(|index| CharTime {
-                index,
-                start: (first + span.start) as f64 * frame_seconds,
-                end: (first + span.end) as f64 * frame_seconds,
-                score: span.score,
-            })
-        })
-        .collect()
-}
-
 /// Each line's aligned characters (empty where it couldn't be aligned).
 pub fn align_lines<S: AsRef<str>>(
     lines: &[S],
@@ -74,64 +59,81 @@ pub fn align_lines<S: AsRef<str>>(
         return vec![vec![]; lines.len()];
     }
     let frames = log_probs.frames;
-    let duration = frames as f64 * frame_seconds;
     let line_tokens: Vec<_> = lines.iter().map(|l| tokens(l.as_ref(), vocabulary)).collect();
-    if times.len() == lines.len() && !times.is_empty() && times.iter().all(|t| t.is_some_and(|v| v.is_finite())) {
-        let mut out = vec![];
-        let mut previous_end = 0.0f64;
-        for (i, line) in line_tokens.iter().enumerate() {
+    let mut out = vec![vec![]; lines.len()];
+    // Each usable anchor opens a window containing that line and any untimed lines
+    // before the next anchor. An untimed prefix gets its own window.
+    let mut anchors = vec![];
+    if times.len() == lines.len() {
+        for (i, stamp) in times.iter().enumerate() {
+            if let Some(t) = stamp
+                && t.is_finite()
+                && *t >= 0.0
+                && !line_tokens[i].is_empty()
+                && anchors.last().is_none_or(|&(_, previous)| *t > previous)
+            {
+                anchors.push((i, *t));
+            }
+        }
+    }
+    if anchors.first().is_none_or(|&(i, _)| i != 0) {
+        anchors.insert(0, (0, 0.0));
+    }
+    anchors.push((lines.len(), frames as f64 * frame_seconds));
+    let word_break = vocabulary.token(' ');
+    let mut previous_end = 0;
+    for pair in anchors.windows(2) {
+        let [(begin, stamp), (end, following)] = [pair[0], pair[1]];
+        let mut ids = vec![];
+        let mut positions = vec![];
+        for (i, line) in line_tokens.iter().enumerate().take(end).skip(begin) {
             if line.is_empty() {
-                out.push(vec![]);
                 continue;
             }
-            // Never before the previous line's last letter, never far past the next line's stamp.
-            let start = (times[i].unwrap() - SLACK_SECONDS).max(0.0).max(previous_end);
-            let following = (i + 1..times.len()).find(|&j| !line_tokens[j].is_empty()).map(|j| times[j].unwrap());
-            let mut end = following.map_or(duration, |f| duration.min(f + OVERRUN_SECONDS));
-            if end - start < frame_seconds * line.len() as f64 {
-                end = duration.min(start + frame_seconds * line.len() as f64 * 2.0);
+            if let Some(b) = word_break
+                && !ids.is_empty()
+            {
+                ids.push(b);
+                positions.push(None);
             }
-            let first = (start / frame_seconds) as usize;
-            let last = (end / frame_seconds).ceil() as usize;
-            let ids: Vec<usize> = line.iter().map(|(t, _)| *t).collect();
-            let found = ctc::align(&log_probs.slice(first, last), &ids, blank)
-                .map(|spans| chars(&spans, line, frame_seconds, first))
-                .unwrap_or_default();
-            if let Some(last) = found.last() {
-                previous_end = last.end;
+            for &(id, index) in line {
+                ids.push(id);
+                positions.push(index.map(|j| (i, j)));
             }
-            out.push(found);
         }
-        return out;
-    }
-    // No line timing: the whole song in one pass, a word break between lines.
-    let word_break = vocabulary.token(' ');
-    let mut flat: Vec<(usize, usize, Option<usize>)> = vec![];
-    for (i, line) in line_tokens.iter().enumerate() {
-        if line.is_empty() {
+        if ids.is_empty() {
             continue;
         }
-        if let Some(b) = word_break
-            && !flat.is_empty()
-        {
-            flat.push((b, i, None));
+        let first = (((stamp - SLACK_SECONDS) / frame_seconds) as usize).max(previous_end).min(frames);
+        let mut last = (((following + OVERRUN_SECONDS) / frame_seconds).ceil() as usize).min(frames);
+        // Allow a little extra space for a cramped single-line stamp, as before.
+        if end == begin + 1 && last.saturating_sub(first) < ids.len() {
+            last = (first + 2 * ids.len()).min(frames);
         }
-        flat.extend(line.iter().map(|(t, index)| (*t, i, *index)));
-    }
-    let mut out: Vec<Vec<CharTime>> = vec![vec![]; lines.len()];
-    if flat.is_empty() {
-        return out;
-    }
-    let ids: Vec<usize> = flat.iter().map(|(t, _, _)| *t).collect();
-    if let Some(spans) = ctc::align(log_probs, &ids, blank) {
-        for (span, (_, i, index)) in spans.iter().zip(&flat) {
-            if let Some(index) = index {
-                out[*i].push(CharTime {
-                    index: *index,
-                    start: span.start as f64 * frame_seconds,
-                    end: span.end as f64 * frame_seconds,
-                    score: span.score,
-                });
+        let window;
+        let probs = if first == 0 && last == frames {
+            log_probs
+        } else {
+            window = log_probs.slice(first, last);
+            &window
+        };
+        let anchor = times
+            .get(begin)
+            .copied()
+            .flatten()
+            .filter(|t| times.len() == lines.len() && *t == stamp && !line_tokens[begin].is_empty())
+            .map(|t| (t - first as f64 * frame_seconds, frame_seconds));
+        if let Some(spans) = ctc::align_window(probs, &ids, blank, anchor) {
+            for (span, position) in spans.iter().zip(positions) {
+                if let Some((i, index)) = position {
+                    previous_end = first + span.end;
+                    out[i].push(CharTime {
+                        index,
+                        start: (first + span.start) as f64 * frame_seconds,
+                        end: previous_end as f64 * frame_seconds,
+                        score: span.score,
+                    });
+                }
             }
         }
     }

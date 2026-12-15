@@ -30,9 +30,7 @@ pub const REDO_JOB: &str = "redo";
 pub type RunFolder<'a> = &'a mut dyn FnMut(&Path, Option<&Path>, bool, Option<Progress<'_>>) -> Result<i32, String>;
 
 fn write(path: &Path, data: &Value) -> std::io::Result<()> {
-    let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, to_json_text(data))?;
-    std::fs::rename(temporary, path)
+    crate::atomic::write(path, to_json_text(data))
 }
 
 fn read(path: &Path) -> Option<Map<String, Value>> {

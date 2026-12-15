@@ -86,10 +86,24 @@ impl Library {
 
     /// Enabling melody or upgrading the model must not reuse a timing made without it.
     pub fn skip_with_model(&self, audio: &Path, out: &Path, identify: bool, model: &str) -> Option<&'static str> {
+        self.skip_if_current(audio, out, identify, model, |_| true)
+    }
+
+    pub(crate) fn skip_if_current(
+        &self,
+        audio: &Path,
+        out: &Path,
+        identify: bool,
+        model: &str,
+        current: impl FnOnce(&Value) -> bool,
+    ) -> Option<&'static str> {
         let outcome = self.skip(audio, out, identify)?;
         if outcome == crate::run::CACHED {
             let file = self.entry(audio)?.get("timed")?.as_str()?;
             let doc: Value = serde_json::from_slice(&std::fs::read(out.join(file)).ok()?).ok()?;
+            if !current(&doc) {
+                return None;
+            }
             // A per-song redo intentionally flips separation. Remember the caller's requested model
             // as well so the next ordinary sweep doesn't undo that correction.
             if doc.get("model").and_then(Value::as_str) != Some(model)
@@ -123,9 +137,7 @@ impl Library {
 
     pub fn save(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(self.path.parent().unwrap())?;
-        let partial = self.path.with_extension("partial");
-        std::fs::write(&partial, crate::timing::to_json_text(&Value::Object(self.entries.clone())))?;
-        std::fs::rename(partial, &self.path)
+        crate::atomic::write(&self.path, crate::timing::to_json_text(&Value::Object(self.entries.clone())))
     }
 }
 

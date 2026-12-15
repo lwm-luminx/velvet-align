@@ -550,6 +550,19 @@ impl OnnxAligner {
         Ok(audio::resample(&audio.mono(), audio.rate, SAMPLE_RATE))
     }
 
+    fn time_frames(&mut self, job: &Job, probs: &LogProbs) -> Result<Vec<Line>, String> {
+        let characters = self.characters()?;
+        let aligned = align::align_lines(
+            &job.words.lines,
+            &job.words.times,
+            probs,
+            &*characters,
+            characters.blank,
+            characters.frame_seconds,
+        );
+        Ok(run::timed_lines(&job.words, &aligned))
+    }
+
     pub fn characters(&mut self) -> Result<&mut Characters, String> {
         if self.characters.is_none() {
             self.download()?;
@@ -648,18 +661,46 @@ impl Aligner for OnnxAligner {
         };
         let bass = others.as_ref().and_then(|(_, b)| pitch::extract_range(b, SAMPLE_RATE, 35.0, 260.0));
         let rhythm: Option<Rhythm> = others.as_ref().and_then(|(d, _)| rhythm::extract(d, SAMPLE_RATE));
-        let characters = self.characters()?;
-        let frame_seconds = characters.frame_seconds;
-        let log_probs = characters.log_probs(&samples)?;
-        let aligned = align::align_lines(
-            &job.words.lines,
-            &job.words.times,
-            &log_probs,
-            &*characters,
-            characters.blank,
-            frame_seconds,
-        );
-        let mut lines = run::timed_lines(&job.words, &aligned);
+        let mut probs = self.characters()?.log_probs(&samples)?;
+        let mut lines = self.time_frames(job, &probs)?;
+        // A manual redo deliberately chose one source. Never switch it back.
+        if separate && job.redo.is_none() && lines.iter().any(|line| line.flag.is_some()) {
+            run::check_stop()?;
+            // Reuse the original acoustic evidence elsewhere. CTC still sees the full
+            // transcript, including nearby repeats, and only flagged lines can change.
+            let retry = self.mixed(&job.audio).and_then(|mix| {
+                let chars = self.characters()?;
+                let step = chars.frame_seconds;
+                let stride = (step * SAMPLE_RATE as f64).round() as usize;
+                if stride == 0 {
+                    return Err("Invalid model stride".into());
+                }
+                for range in retry_windows(&lines, &job.words.times, step, probs.frames) {
+                    run::check_stop()?;
+                    let start = (range.start * stride).min(mix.len());
+                    let end = (range.end * stride).min(mix.len());
+                    let patch = chars.log_probs(&mix[start..end])?;
+                    if patch.frames == 0 {
+                        continue;
+                    }
+                    if patch.vocabulary != probs.vocabulary {
+                        return Err("Inconsistent vocabulary".into());
+                    }
+                    let at = range.start * probs.vocabulary;
+                    let n = patch.frames.min(range.len()) * probs.vocabulary;
+                    probs.values[at..at + n].copy_from_slice(&patch.values[..n]);
+                }
+                self.time_frames(job, &probs)
+            });
+            run::check_stop()?;
+            match retry {
+                Ok(mix) => {
+                    let count = repair_lines(&mut lines, mix, &job.words.times);
+                    eprintln!("Whole mix recovered {count} flagged lines");
+                }
+                Err(error) => eprintln!("Keeping vocal timing after whole-mix retry failed: {error}"),
+            }
+        }
         // Pitch after alignment, so the contour keeps only frames near the sung lines.
         let pitch = pitch::extract_for_lines(&samples, SAMPLE_RATE, Some(&lines), &pitch::PitchConfig::default());
         let melody_key = match (melody, pitch.as_ref()) {
@@ -670,6 +711,58 @@ impl Aligner for OnnxAligner {
     }
 }
 
+/// Include context on both sides, including the supplied stamp for a drifting
+/// line. Merge overlapping windows so a bad passage is inferred only once.
+fn retry_windows(lines: &[Line], stamps: &[Option<f64>], step: f64, frames: usize) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = vec![];
+    for (i, line) in lines.iter().enumerate().filter(|(_, l)| l.flag.is_some()) {
+        let stamp = stamps.get(i).copied().flatten().filter(|t| t.is_finite()).unwrap_or(line.start);
+        let start = (((line.start.min(stamp) - 1.5) / step).floor() as usize).min(frames);
+        let end = (((line.end.max(stamp) + 1.5) / step).ceil() as usize).min(frames);
+        if start < end {
+            ranges.push(start..end);
+        }
+    }
+    ranges.sort_by_key(|r| r.start);
+    let mut merged: Vec<std::ops::Range<usize>> = vec![];
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
+}
+
+/// Both passes use exactly the same transcript. Keep uncertain lines flagged for review.
+fn repair_lines(lines: &mut [Line], mix: Vec<Line>, times: &[Option<f64>]) -> usize {
+    let mut recovered = 0;
+    for (i, candidate) in mix.into_iter().enumerate() {
+        let original = &lines[i];
+        if original.flag.is_none() || candidate.flag.is_some() || candidate.end <= candidate.start {
+            continue;
+        }
+        let previous = lines[..i].iter().rev().find(|l| !l.syllables.is_empty());
+        let next = lines[i + 1..].iter().find(|l| !l.syllables.is_empty());
+        if previous.is_some_and(|l| l.end > candidate.start) || next.is_some_and(|l| l.start < candidate.end) {
+            continue;
+        }
+        // A confident match to a different repetition is still a bad replacement.
+        if let Some(Some(stamp)) = times.get(i)
+            && (candidate.start - stamp).abs() > (original.start - stamp).abs() + align::OVERRUN_SECONDS
+            && original.syllables.iter().any(|s| s.confidence > 0.0)
+        {
+            continue;
+        }
+        lines[i] = candidate;
+        recovered += 1;
+    }
+    recovered
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -677,6 +770,40 @@ mod tests {
     use super::*;
     use crate::lyrics::Lyrics;
     use crate::timing::Recording;
+
+    #[test]
+    fn retries_only_affected_regions_and_merges_overlaps() {
+        let weak = |t| crate::timing::syllable_line("A", &[], Some(t), Some(t + 1.), None);
+        let mut lines = [weak(0.), weak(2.), weak(30.), weak(99.)];
+        lines[2].flag = None;
+        assert_eq!(retry_windows(&lines, &[None, None, None, Some(97.)], 0.02, 5000), [0..225, 4775..5000]);
+        assert!(retry_windows(&lines[2..3], &[], 0.02, 5000).is_empty());
+    }
+
+    #[test]
+    fn mix_repairs_only_clear_matches_between_neighbors() {
+        let line = |start: f64, score: f64| {
+            crate::timing::syllable_line(
+                "A",
+                &[crate::timing::CharTime { index: 0, start, end: start + 0.3, score }],
+                None,
+                None,
+                None,
+            )
+        };
+        let original = vec![line(0., 0.8), line(1., 0.1), line(2., 0.9)];
+        for (start, score, accepted) in
+            [(1.1, 0.9, true), (1., 0.2, false), (0.2, 0.9, false), (1.8, 0.9, false), (1.6, 0.9, false)]
+        {
+            let mut result = original.clone();
+            let replacement = line(start, score);
+            let mix = vec![line(0.1, 0.99), replacement.clone(), line(2.1, 0.99)];
+            assert_eq!(repair_lines(&mut result, mix, &[None, Some(1.), None]), usize::from(accepted));
+            assert_eq!(result[0], original[0]);
+            assert_eq!(result[1], if accepted { replacement } else { original[1].clone() });
+            assert_eq!(result[2], original[2]);
+        }
+    }
 
     #[test]
     fn reflect_padding_matches_numpy() {

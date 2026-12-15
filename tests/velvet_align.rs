@@ -502,6 +502,16 @@ fn words_come_through_velvet_display_when_nothing_else_has_them() {
     assert_eq!(outcomes["no lyrics"], ["Nobody - Wordless"]);
     let timed: Value = serde_json::from_str(&std::fs::read_to_string(&venue.files("json")[0]).unwrap()).unwrap();
     assert_eq!(timed["lines"][0]["start"], 12.5);
+    let cached = std::fs::read_dir(&session.proxy.cache)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "lrc"))
+        .unwrap();
+    write(&cached, "[00:14.00]First placeholder line\n");
+    assert_eq!(venue.run(&mut session, &mut fake)["timed"].len(), 1);
+    let updated: Value = serde_json::from_slice(&std::fs::read(&venue.files("json")[0]).unwrap()).unwrap();
+    assert_eq!(updated["lines"][0]["start"], 14.0);
     assert_eq!(std::fs::read_dir(&requests).unwrap().count(), 0);
 }
 
@@ -653,5 +663,96 @@ fn words_handed_over_need_no_file() {
     let run::Prepared::Job(job) = session.prepare(&song, &model, &venue.out, None).unwrap() else { panic!("no job") };
     assert_eq!(job.recording.title, "Some Singer - Placeholder Song");
     let lines = Fake::default().lines(&job, true).unwrap();
-    assert!(run::write(&job, &lines, &model).unwrap().starts_with("Timed 1 lines"));
+    let message = run::write(&job, &lines, &model).unwrap();
+    assert!(message.starts_with("Timed 1 lines, quality 0/100 (poor)"));
+    let doc: Value = serde_json::from_slice(&std::fs::read(&job.target).unwrap()).unwrap();
+    assert_eq!(doc["qualityScore"], 0.0);
+    assert_eq!(doc["qualityTimeline"][0]["flagged"], json!([0]));
+    assert_eq!(doc["mismatchLines"], 1);
+}
+
+#[test]
+fn partial_timing_bounds_repeated_words_and_preserves_untimed_neighbors() {
+    // The first HI is a decoy. Keep the prefix, the timed HI, and the untimed
+    // line before the final anchor even when the prefix contains the same words.
+    let (probs, token) = fake_model("GO|HI|AAAAAAAAAAAAAAA|HI|YES|BYE|END");
+    let lines = ["Go", "Hi", "Yes", "Bye", "End"];
+    let times = [None, Some(1.86), None, Some(2.42), None];
+    let result = align::align_lines(&lines, &times, &probs, &token, 0, 0.02);
+    assert_eq!(result.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2, 3, 3, 3]);
+    for (line, expected) in result.iter().zip([0.1, 1.86, 2.1, 2.42, 2.74]) {
+        assert!((line[0].start - expected).abs() < 0.001, "{line:?}");
+    }
+    let invalid = [None, Some(1.86), Some(f64::NAN), Some(2.42), None];
+    assert_eq!(align::align_lines(&lines, &invalid, &probs, &token, 0, 0.02), result);
+}
+
+#[test]
+fn a_sweep_retimes_corrected_and_removed_anchors_without_changing_the_filename() {
+    let venue = Venue::new();
+    write(&venue.folder.join("Singer - Test.m4a"), "");
+    let path = venue.lyrics.join("Test.ttml");
+    let mut fake = Fake::default();
+    let mut session = venue.session(false, false);
+    let mut targets = vec![];
+    for stamp in ["begin=\"1s\"", "begin=\"2s\"", ""] {
+        write(&path, &format!("<tt><body><p {stamp}>One</p><p>Two</p></body></tt>"));
+        assert_eq!(venue.run(&mut session, &mut fake)["timed"].len(), 1);
+        assert_eq!(venue.run(&mut session, &mut fake)["already timed"].len(), 1);
+        let files = venue.files("json");
+        assert_eq!(files.len(), 1);
+        targets.push(files[0].clone());
+        let doc: Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
+        assert!(doc["alignmentInput"].is_string());
+        assert!(!doc.to_string().contains("One"));
+    }
+    assert_eq!(fake.titles.len(), 3);
+    assert!(targets.windows(2).all(|w| w[0] == w[1]));
+}
+
+#[test]
+fn partial_lrc_keeps_unstamped_words_and_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.lrc");
+    write(&path, "[ti:Test]\nLead\n[00:02]First\nNext\n[00:05]Last\n[offset:500]\n");
+    let words = lyrics::from_file(&path).unwrap();
+    assert_eq!(words.lines, ["Lead", "First", "Next", "Last"]);
+    assert_eq!(words.times, [None, Some(1.5), None, Some(4.5)]);
+}
+
+#[test]
+fn display_points_preserve_text_and_release_and_skip_redundant_silence() {
+    let body = vec!["á"; 241].join(" ");
+    let timed = |body: &str, start, end| {
+        let words = Lyrics::timed(vec![(start, body.into()), (end, String::new())], true, "test");
+        run::timed_lines(&words, &[vec![], vec![]]).remove(0)
+    };
+    let line = timed(&body, 1., 25.1);
+    assert_eq!(line.syllables.len(), 120);
+    assert_eq!(line.syllables.iter().map(|s| s.length).sum::<usize>(), body.chars().count());
+    assert_eq!((line.start, line.end), (1., 25.1));
+    assert!(line.syllables.windows(2).all(|w| w[0].end == w[1].start));
+    let tied = timed("a b c", 2., 2.);
+    assert_eq!(tied.syllables.len(), 1);
+    assert_eq!(tied.syllables[0].length, 5);
+    let pitch = timing::Pitch { rate: 20., frames: vec![None, Some(60.), None, Some(61.), None, None] };
+    let doc = timing::document_with_pitch(&Recording::default(), &[], &[body], &[line], Some(&pitch), "model");
+    assert_eq!(doc["pitch"]["frames"], json!([null, 60.0, null, 61.0]));
+    assert_eq!(doc["pitch"]["rate"], 20.);
+}
+
+#[test]
+fn marginal_matches_and_failures_dont_get_full_credit() {
+    let lines: Vec<_> = [0.36, 0.91, 0.1]
+        .into_iter()
+        .map(|s| timing::syllable_line("Hello world", &hello_chars(s), None, None, None))
+        .collect();
+    let q = timing::Quality::measure(&lines);
+    assert_eq!(q.quality_score, Some(54.0));
+    assert_eq!(q.flagged_lines, 1);
+    assert_eq!(timing::Quality::measure(&lines[..1]).quality_score, Some(76.));
+    assert_eq!(timing::Quality::measure(&lines[1..2]).quality_score, Some(86.));
+    let doc = timing::document(&Recording::default(), &[], &["Hello world"; 3], &lines, "test");
+    assert_eq!(doc["qualityScore"], 54.);
+    assert_eq!(doc["qualityTimeline"][0]["score"], 54.);
 }

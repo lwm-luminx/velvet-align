@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Map, Value, json};
 
-use crate::lyrics::{Lyrics, non_empty_lines, parse_lrc};
+use crate::lyrics::{Lyrics, from_lrc, non_empty_lines};
 use crate::text;
 use crate::timing::Recording;
 
@@ -49,9 +49,9 @@ impl Proxy {
         let name = key(recording);
         let path = |suffix: &str| self.cache.join(format!("{name}.{suffix}"));
         if let Ok(text) = std::fs::read_to_string(path("lrc")) {
-            let timed = parse_lrc(&text);
-            if !timed.is_empty() {
-                return Some(Cached::Words(Lyrics::timed(timed, false, "audiencekit")));
+            let timed = from_lrc(&text, false, "audiencekit");
+            if timed.times.iter().any(Option::is_some) {
+                return Some(Cached::Words(timed));
             }
         }
         if let Ok(text) = std::fs::read_to_string(path("txt")) {

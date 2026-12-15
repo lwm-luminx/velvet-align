@@ -27,8 +27,11 @@ use velvet_align::{agent, text};
     about = "Times a song's lyrics syllable by syllable from an audio file the venue owns, on this Mac."
 )]
 #[command(group(ArgGroup::new("source").required(true)
-    .args(["audio", "folder", "watch", "install_agent", "uninstall_agent", "fingerprint"])))]
+    .args(["audio", "folder", "watch", "install_agent", "uninstall_agent", "fingerprint", "quality"])))]
 struct Args {
+    /// report timing files in this folder as JSON, lowest score first, without loading the models
+    #[arg(long, value_name = "TIMING_FOLDER")]
+    quality: Option<PathBuf>,
     /// the song, from a file the venue owns
     #[arg(long)]
     audio: Option<PathBuf>,
@@ -221,7 +224,50 @@ fn main() -> ExitCode {
     })
 }
 
+/// Recompute from line flags so earlier version 1 files can be reviewed too.
+fn quality_report(folder: &std::path::Path) -> Result<serde_json::Value, String> {
+    use velvet_align::timing::{FORMAT, quality_fields};
+    let mut rows = Vec::new();
+    for entry in std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if !path.extension().is_some_and(|s| s == "json") || !path.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(doc) => doc,
+            Err(error) => {
+                eprintln!("{}: {error}", path.display());
+                continue;
+            }
+        };
+        if doc["format"] != FORMAT {
+            continue;
+        }
+        let fields =
+            doc["lines"].as_array().ok_or_else(|| "missing lines".to_string()).and_then(|lines| quality_fields(lines));
+        let mut row = match fields {
+            Ok(fields) => serde_json::Value::Object(fields),
+            Err(error) => {
+                eprintln!("{}: {error}", path.display());
+                continue;
+            }
+        };
+        row["title"] = doc["recording"]["title"].clone();
+        row["artist"] = doc["recording"]["artist"].clone();
+        row["file"] = serde_json::json!(path);
+        rows.push(row);
+    }
+    let score = |r: &serde_json::Value| r["qualityScore"].as_f64().unwrap_or(f64::INFINITY);
+    rows.sort_by(|a, b| score(a).total_cmp(&score(b)).then_with(|| a["file"].as_str().cmp(&b["file"].as_str())));
+    Ok(serde_json::Value::Array(rows))
+}
+
 fn run_cli(args: &Args) -> Result<i32, String> {
+    if let Some(folder) = &args.quality {
+        println!("{}", velvet_align::timing::to_json_text(&quality_report(folder)?));
+        return Ok(0);
+    }
     if let Some(path) = &args.fingerprint {
         let mut request = serde_json::Map::new();
         request.insert("audio".into(), path.to_string_lossy().into_owned().into());

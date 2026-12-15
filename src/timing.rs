@@ -2,7 +2,7 @@
 //! `SyllableTiming`): the recording's identity, its works, the lyric and model versions, and each line's digest,
 //! times and syllables (lengths in the line's NFC scalars), never the words.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -31,6 +31,7 @@ pub struct Recording {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub isrc: Option<String>,
+    #[serde(alias = "musicbrainzRecordingId")]
     pub musicbrainz_recording_id: Option<String>,
     pub fingerprint: Option<String>,
     pub duration: Option<f64>,
@@ -237,6 +238,91 @@ pub struct Line {
     pub flag: Option<String>,
 }
 
+/// Line-weighted review score. The two confidence bands use observed
+/// agreement with independent LRC starts (see docs/RELEASE-0.8.0.md).
+/// Explicit failures contribute zero even when a timestamp happens to match.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Quality {
+    #[serde(skip)]
+    credit: f64,
+    pub quality_score: Option<f64>,
+    pub poor_quality: Option<bool>,
+    pub sung_lines: usize,
+    pub flagged_lines: usize,
+    pub mismatch_lines: usize,
+    pub drift_lines: usize,
+}
+
+impl Quality {
+    fn add(&mut self, flag: Option<&str>, confidence: impl Iterator<Item = f64>) {
+        let (sum, n) = confidence.filter(|x| x.is_finite()).fold((0., 0usize), |(sum, n), v| (sum + v, n + 1));
+        self.credit += match (flag, n) {
+            (Some(_), _) => 0.,
+            // Older files with no confidence retain the original flags-only score.
+            (None, 0) => 100.,
+            _ if sum / (n as f64) < 0.40 => 76.,
+            _ => 86.,
+        };
+        self.sung_lines += 1;
+        self.flagged_lines += usize::from(flag.is_some());
+        self.mismatch_lines += usize::from(flag == Some("mismatch"));
+        self.drift_lines += usize::from(flag == Some("drift"));
+        let score = round3(self.credit / self.sung_lines as f64);
+        self.quality_score = Some(score);
+        self.poor_quality = Some(score < 80.);
+    }
+
+    pub fn measure(lines: &[Line]) -> Self {
+        let mut total = Self::default();
+        for line in lines.iter().filter(|line| !line.syllables.is_empty()) {
+            total.add(line.flag.as_deref(), line.syllables.iter().map(|s| s.confidence));
+        }
+        total
+    }
+}
+
+/// Compute from JSON so older StaffKit files with optional note and confidence
+/// fields can be scored without loading the models or reconstructing the words.
+/// Count each line once, by onset. Never allocate bins for instrumental gaps.
+pub fn quality_fields(lines: &[Value]) -> Result<Map<String, Value>, String> {
+    const WINDOW: u64 = 10;
+    let mut total = Quality::default();
+    let mut bins: BTreeMap<u64, (Quality, Vec<usize>)> = BTreeMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        let points = line["syllables"].as_array().ok_or_else(|| format!("missing syllables on line {i}"))?;
+        if points.is_empty() {
+            continue;
+        }
+        let t = line["start"].as_f64().filter(|t| *t >= 0.0).ok_or_else(|| format!("invalid start on line {i}"))?;
+        let flag = line["flag"].as_str();
+        let confidence = points.iter().filter_map(|p| p["confidence"].as_f64());
+        total.add(flag, confidence.clone());
+        let (quality, flagged) = bins.entry(t as u64 / WINDOW * WINDOW).or_default();
+        quality.add(flag, confidence);
+        if flag.is_some() {
+            flagged.push(i);
+        }
+    }
+    let timeline = bins
+        .into_iter()
+        .map(|(start, (quality, flagged))| {
+            let mut region = json!({"start": start, "end": start.saturating_add(WINDOW),
+            "score": quality.quality_score, "lines": quality.sung_lines});
+            if !flagged.is_empty() {
+                region["flagged"] = json!(flagged);
+                region["mismatch"] = json!(quality.mismatch_lines);
+                region["drift"] = json!(quality.drift_lines);
+            }
+            region
+        })
+        .collect();
+    let Value::Object(mut fields) = json!(total) else { unreachable!() };
+    fields.insert("qualityVersion".into(), json!(2));
+    fields.insert("qualityTimeline".into(), Value::Array(timeline));
+    Ok(fields)
+}
+
 /// Vocal pitch contour in continuous MIDI semitones at `rate` frames per second (`None` for unvoiced frames).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pitch {
@@ -336,6 +422,40 @@ pub fn syllable_line(
         None
     };
     Line { digest: text::digest(&body), start, end: syllables.last().unwrap().end, syllables, flag }
+}
+
+/// AudienceKit's LyricTimingSyllables limit. Keep every NFC scalar when combining
+/// highlights. Do this after scoring the line and before attaching melody notes.
+const MAX_POINTS: usize = 120;
+
+pub(crate) fn display_points(mut points: Vec<Syllable>) -> Vec<Syllable> {
+    // A display cannot advance twice at the same instant. Keep the most
+    // conservative confidence when there is a mixture of heard and inferred text.
+    points.dedup_by(|later, earlier| {
+        if later.start != earlier.start {
+            return false;
+        }
+        earlier.length += later.length;
+        earlier.end = later.end;
+        earlier.confidence = earlier.confidence.min(later.confidence);
+        true
+    });
+    let n = points.len();
+    if n <= MAX_POINTS {
+        return points;
+    }
+    // Evenly distribute the extra syllables across adjacent groups, retaining
+    // real onsets and the last release instead of inventing a new time grid.
+    (0..MAX_POINTS)
+        .map(|i| {
+            let group = &points[i * n / MAX_POINTS..(i + 1) * n / MAX_POINTS];
+            let mut point = group[0].clone();
+            point.end = group.last().unwrap().end;
+            point.length = group.iter().map(|p| p.length).sum();
+            point.confidence = group.iter().map(|p| p.confidence).fold(1.0, f64::min);
+            point
+        })
+        .collect()
 }
 
 /// Syllables with no aligned character (digits, symbols the model can't spell) get times between their neighbours.
@@ -459,7 +579,11 @@ pub fn document_with_stems<S: AsRef<str>>(
     if let Some(m) = melody {
         out.insert("melody".into(), serde_json::to_value(m).unwrap());
     }
-    out.insert("lines".into(), serde_json::to_value(lines).unwrap());
+    let encoded: Vec<Value> = lines.iter().map(|line| json!(line)).collect();
+    if let Ok(fields) = quality_fields(&encoded) {
+        out.extend(fields);
+    }
+    out.insert("lines".into(), Value::Array(encoded));
     if let Some(pitch) = pitch {
         out.insert("pitch".into(), serde_json::to_value(pitch).unwrap());
     }
@@ -469,7 +593,21 @@ pub fn document_with_stems<S: AsRef<str>>(
     if let Some(rhythm) = rhythm {
         out.insert("rhythm".into(), serde_json::to_value(rhythm).unwrap());
     }
-    Value::Object(out)
+    let mut document = Value::Object(out);
+    trim_silence(&mut document);
+    document
+}
+
+/// StaffKit returns nil past the last frame. Only trailing nulls are redundant:
+/// leading and interior silence locate subsequent notes on the sample grid.
+pub(crate) fn trim_silence(document: &mut Value) {
+    for key in ["pitch", "bass"] {
+        if let Some(frames) = document.get_mut(key).and_then(|p| p.get_mut("frames")).and_then(Value::as_array_mut) {
+            while frames.last().is_some_and(Value::is_null) {
+                frames.pop();
+            }
+        }
+    }
 }
 
 /// JSON as Python's `json.dumps(..., ensure_ascii=False, indent=1)` writes it.

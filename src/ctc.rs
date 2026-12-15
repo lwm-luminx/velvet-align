@@ -49,6 +49,18 @@ pub struct TokenSpan {
 /// Aligns `tokens` to `log_probs`. Each token takes one or more frames in order, with blanks between; a repeated
 /// token needs a blank between its two. None when the audio is too short for the transcript.
 pub fn align(log_probs: &LogProbs, tokens: &[usize], blank: usize) -> Option<Vec<TokenSpan>> {
+    align_window(log_probs, tokens, blank, None)
+}
+
+/// The edges of an anchored window may contain other singing. Allow either
+/// edge blank to absorb it at a small cost relative to the best token.
+/// Treat both edges alike so a weak early match cannot skip the whole line.
+pub(crate) fn align_window(
+    log_probs: &LogProbs,
+    tokens: &[usize],
+    blank: usize,
+    anchor: Option<(f64, f64)>,
+) -> Option<Vec<TokenSpan>> {
     if log_probs.vocabulary == 0 || blank >= log_probs.vocabulary {
         return None;
     }
@@ -79,7 +91,13 @@ pub fn align(log_probs: &LogProbs, tokens: &[usize], blank: usize) -> Option<Vec
     // 0 stay, 1 from the previous state, 2 skipping a blank.
     let mut back = vec![0u8; frames * count];
     let emit = |t: usize, s: usize| log_probs.at(t, states[s]) as f64;
-    score[0] = emit(0, 0);
+    let edge = |t: usize| {
+        let row = &log_probs.values[t * log_probs.vocabulary..(t + 1) * log_probs.vocabulary];
+        let best = row.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+        // A true match should still beat skipping the same sound at the edge.
+        (best - 0.1).max(emit(t, 0))
+    };
+    score[0] = if anchor.is_some() { edge(0) } else { emit(0, 0) };
     score[1] = emit(0, 1);
     let allow_skip: Vec<bool> =
         (0..count).map(|s| s >= 2 && states[s] != blank && states[s] != states[s - 2]).collect();
@@ -98,6 +116,14 @@ pub fn align(log_probs: &LogProbs, tokens: &[usize], blank: usize) -> Option<Vec
             }
             next[s] = best + emit(t, s);
             back[t * count + s] = how;
+        }
+        if let Some((stamp, seconds)) = anchor {
+            let edge = edge(t);
+            // Prefer the intended repetition when two matches sound alike. After
+            // the anchor, waiting costs one log-probability unit per second.
+            let wait = if t as f64 * seconds >= stamp { seconds } else { 0.0 };
+            next[0] = score[0] + edge - wait;
+            next[count - 1] = score[count - 1].max(score[count - 2]) + edge;
         }
         std::mem::swap(&mut score, &mut next);
     }

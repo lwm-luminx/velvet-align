@@ -8,6 +8,7 @@
 
 pub mod agent;
 pub mod align;
+mod atomic;
 pub mod audio;
 pub mod batch;
 pub mod chromaprint;

@@ -21,9 +21,10 @@ velvet-align is a timing tool, not a source of music or lyrics, and it does not 
 - **Your responsibility.** Whether a venue may play a recording and show its words in public is between the venue, its performing-rights and lyric licenses, and the rights holders. This repository holds no lyrics or audio, and its tests use made-up lines.
 
 1. **Vocal stem.** Demucs (`htdemucs`) separates the vocals so the backing track doesn't disturb the alignment.
-2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-robust-ft-libri-960h`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`src/ctc.rs`). With line timing (an LRC file), each line is aligned inside its own window and checked against it.
+2. **Forced alignment.** A wav2vec2 character model (`facebook/wav2vec2-large-robust-ft-libri-960h`) gives letter probabilities every 20 ms. The licensed lyrics are aligned to them with CTC (`src/ctc.rs`). Each usable LRC, TTML or caller-supplied timestamp opens a window through the lines before the next timestamp. Untimed lyrics before the first timestamp align together.
 3. **Syllables.** Words are split by English spelling rules, the same rules as StaffKit's `Syllabifier`. Given CMUdict's dictionary file (`--cmudict`, or `VELVET_ALIGN_CMUDICT`), its syllable counts are used too. Each syllable starts at its first letter and ends where the next one starts, so held vowels keep their length.
-4. **Confidence.** Each syllable gets the mean probability of its letters. A line below 0.35 is flagged `mismatch`: the audio sings something other than these words there. A line that starts more than 1.5 s from its line timing is flagged `drift`.
+4. **Confidence.** Each syllable gets the mean probability of its letters. A mean below 0.35 flags a possible `mismatch` between the words and the recording. A line that starts more than 1.5 s from its line timing is flagged `drift`.
+5. **Automatic retry.** When a vocal pass flags any lines, the aligner runs the character model on the corresponding sections of the original mix, with 1.5 seconds of context on each side. Overlapping sections are combined. It keeps clean lines fixed and accepts only unflagged replacements that fit their neighbors and pass the anchor check. Unresolved lines stay flagged. Decoding and transcript alignment still cover the recording. Acoustic inference reuses the vocal pass outside the selected regions. Explicit `--no-separate` and manual Bad Timing retries use just their chosen source.
 
 velvet-align is written in Rust: one program and one library, with no Python. The models run in [ONNX Runtime](https://onnxruntime.ai), on the CPU, and the audio is decoded in Rust ([Symphonia](https://github.com/pdeljanov/Symphonia): MP3, AAC and ALAC in M4A, FLAC, WAV, AIFF, Ogg Vorbis, CAF). The same code runs as a command, as a background agent for Velvet Display, and inside an app through its C library. The Python tool it replaces is kept in [`archive/python`](https://github.com/lwm-luminx/velvet-align/tree/main/archive/python) in the repository ; the model conversion lives in [`models/`](models/README.md). Neither is part of the crates.io package.
 
@@ -138,7 +139,7 @@ velvet-align --folder ~/Music/Music/Media.localized             # run it again w
 
 - **MusicBrainz.** Each file is identified on MusicBrainz, in the same order as Velvet Display's Song window: its MusicBrainz tag, else its ISRC (the recording closest in length), else a search by artist and title (score 90 or more, length within 10 seconds). The recording's MBID, its works and how it performs them (cover, medley, live) go into the timing file. Velvet Display then shares the timing of a song with no Spotify track by its MBID, and any venue with the same recording finds it.
 - **Rate limit.** MusicBrainz is asked at most once a second, with a User-Agent that names the tool and audiencekit.com and no person. `--musicbrainz-server` points at a local mirror, which has no limit, and `--no-musicbrainz` turns this off.
-- **What it remembers.** The sweep keeps `.velvet-align/library.json` in the Timing folder, with each file's path, size and modification time. A file that was timed, and whose timing file is still there, is skipped without fetching its words again. MusicBrainz is asked about each file once. A file with no lyrics is tried again after a week. A replaced file starts over.
+- **What it remembers.** The sweep keeps `.velvet-align/library.json` in the Timing folder, with each file's path, size and modification time. Before reusing a timing, the sweep checks for revised local lyrics and changes to previously used AudienceKit cache entries. It does not poll remote providers for changes. Use `--force` to refresh those. MusicBrainz is asked about each file once. A file with no lyrics is tried again after a week. A replaced file starts over.
 - **Older timings.** A song timed before MusicBrainz knew it isn't timed again: its file takes the MBID and the name that goes with it.
 - **Sharing.** Velvet Display shares new timing files within a minute while it runs, signed in with the music permission. Songs with a Spotify track are shared by the track, and the rest by their MBID.
 
@@ -179,7 +180,28 @@ Link `libvelvet_align.a` (with the system libraries `cargo rustc --release --lib
 
 ## Output
 
-The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyrics or the model makes a new file.
+The tool writes one Velvet JSON file (`velvet-syllables/1`) per recording to the Timing folder. The file is named for its cache key: the recording's MusicBrainz ID, ISRC or fingerprint (never a file hash), plus the lyric version and the model version. Changing the lyric version or model makes a new file. Correcting timestamps alone replaces the timing under the same filename. The optional `alignmentInput` field is a digest of the input lines, timestamps and ownership flag.
+
+Each timing, feature, library index and companion TTML file is staged beside its destination, synced and atomically renamed. The TTML is published first so a failed TTML write cannot create a new JSON cache hit. Each file has its own commit point.
+
+The compact JSON uses the same fields as earlier version 1 files. Each line has at most 120 display points. Simultaneous starts share a point. Denser lines combine adjacent syllables, summing their Unicode scalar lengths and keeping the first start, last end and lowest confidence in each group. Each pitch or bass frame still refers to its original sample time. Read beyond the last frame as silence.
+
+### Reviewing timing quality
+
+Run `velvet-align --quality "/path/to/Timing"` for a JSON list of files sorted by increasing score. It reads existing version 1 files, including files written before 0.8.0, without changing them or loading models. It reads the top level of the directory and excludes the Rejected subfolder. Each report row identifies the file, title and artist.
+
+New timing files and report rows carry the same review fields.
+
+- `qualityScore` averages the review credit for each sung line after retry. In `qualityVersion` 2, flagged lines get zero. Unflagged lines with mean syllable confidence below 0.40 get 76 points and stronger lines get 86. These bands reflect observed agreement within half a second on a small whole-mix sample. Files without confidence values retain the earlier flags-only calculation for those lines. `poorQuality` is true below 80. Both fields are null for instrumentals. The score helps prioritize listening and does not guarantee correct timing.
+- `sungLines`, `flaggedLines`, `mismatchLines` and `driftLines` give the counts behind the score. Instrumental lines have no syllables and do not count.
+- `qualityTimeline` groups lines by their start time in ten-second windows, including the start and excluding the end. Windows without a line onset are omitted. A sustained line counts once. Each window carries its `score` and number of `lines`. A window with flags adds mismatch and drift counts and the zero-based `flagged` indexes into the original `lines` array. Use those lines' exact times for seeking.
+
+For example, this window has one mismatch and three strong lines. The display can jump to `lines[17].start`.
+
+```json
+{"start":40,"end":50,"score":64.5,"lines":4,"flagged":[17],"mismatch":1,"drift":0}
+```
+
 
 The file keeps times and line digests, never the words. Velvet Display joins the words back in at show time. When the words are the venue's own (from its LRC or TTML files), a TTML copy is also written beside the JSON for other players to use.
 
@@ -229,6 +251,18 @@ cargo test                                                 # the model-free test
 VELVET_ALIGN_MODELS=1 cargo test --release --test public_domain_models -- --nocapture   # end to end with the models
 ```
 
-The end-to-end run times each public domain recording against the vocal stem and the whole mix, and checks that the lines come in order, at least 80% of them unflagged. A song with `reference.line_starts` in songs.json (measured by ear) is also checked to within half a second. To add a song, add its Wikisource page and Commons file to songs.json, then `cargo run --example fetch_public_domain -- --pin` and review the diff.
+The end-to-end run times each public domain recording against the vocal stem and the whole mix, and checks line order and the configured clean-line floor. The default is 80%. The noisy Daisy Bell cylinder uses a zero floor and checks structure only. A song with `reference.line_starts` in songs.json (measured by ear) is also checked to within half a second. To add a song, add its Wikisource page and Commons file to songs.json, then `cargo run --example fetch_public_domain -- --pin` and review the diff.
 
 To check the Rust tool against the Python one on the same song, time it with both and compare: `python archive/python/compare_timing.py python.json rust.json`.
+
+### Onset accuracy
+
+On macOS, build with `cargo build --release` and run `python3 tests/accuracy.py --no-separate --check`. The script uses local speech synthesis for 24 temporary clips with known word starts, repeated lines, varied pitch and tempo, and an optional backing tone. Every word has one syllable. These are regression tests for the acoustic pipeline. They cannot estimate accuracy on live or studio singing.
+
+For a singing benchmark, run `python3 tests/accuracy.py --manifest /path/to/cases.json`. Supply recordings and lyrics you have permission to use, kept outside the repository. Paths are relative to the manifest. Each inner array contains the reference syllable starts in seconds for one sung line, in order. The first value also gives the line onset. Use plain text lyrics to avoid feeding reference times to the model.
+
+```json
+[{"audio":"take.wav","lyrics":"take.txt","starts":[[0.5,0.9,1.4],[2.0,2.6]]}]
+```
+
+The default runs vocal separation and automatic retry. Add `--no-separate` to score the whole mix alone. Missing lines or syllables fail the run. The optional `--check` gate requires median absolute syllable error at most 80 ms, 95th percentile at most 250 ms, at least 95% of line starts within 250 ms, and fewer than 1% of syllables off by more than one second.

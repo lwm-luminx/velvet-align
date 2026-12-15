@@ -53,8 +53,13 @@ fn public_domain_recordings_are_timed() {
                 .collect();
             assert_eq!(files.len(), 1);
             let document: Value = serde_json::from_str(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
+            let bytes = std::fs::metadata(&files[0]).unwrap().len() as usize;
+            let pretty = velvet_align::timing::to_json_text(&document).len();
+            eprintln!("{id}: {bytes} bytes compact, {pretty} indented");
+            assert!(bytes < pretty);
             let lines = document["lines"].as_array().unwrap();
             let sung: Vec<&Value> = lines.iter().filter(|l| !l["syllables"].as_array().unwrap().is_empty()).collect();
+            assert!(!sung.is_empty(), "{id}: no sung lines");
             let starts: Vec<f64> = sung.iter().map(|l| l["start"].as_f64().unwrap()).collect();
             eprintln!("{id} ({}): line starts {starts:?}", if separate { "vocal stem" } else { "whole mix" });
             assert!(starts.windows(2).all(|w| w[0] <= w[1]));
@@ -64,7 +69,8 @@ fn public_domain_recordings_are_timed() {
             assert!(clean as f64 >= floor * sung.len() as f64, "{id}: {clean} of {} lines clean", sung.len());
             for line in &sung {
                 let syllables = line["syllables"].as_array().unwrap();
-                assert!(syllables.windows(2).all(|w| w[0]["start"].as_f64() <= w[1]["start"].as_f64()));
+                assert!(syllables.len() <= 120);
+                assert!(syllables.windows(2).all(|w| w[0]["start"].as_f64() < w[1]["start"].as_f64()));
             }
             // The melody contour stays on the sung lines and holds no blips.
             if let Some((pitch, timed)) = velvet_align::pitch_stats::parts(&document) {

@@ -2,7 +2,8 @@
 //! the command line), else Musixmatch with the venue's key (used for the alignment and never written down), else
 //! AudienceKit's by way of Velvet Display (`proxy`). Lyrics are never scraped.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -21,6 +22,19 @@ pub struct Lyrics {
 }
 
 impl Lyrics {
+    /// Keep the shared StaffKit filename stable even when the supplied anchors change.
+    pub(crate) fn input_hash(&self) -> String {
+        let input = serde_json::to_string(&(&self.lines, &self.times, self.venue_owned)).unwrap();
+        crate::text::sha(&input, 32)
+    }
+
+    pub(crate) fn matches_cache(&self, document: &Value) -> bool {
+        match document.get("alignmentInput") {
+            Some(hash) => hash == &self.input_hash(),
+            None => self.times.iter().all(Option::is_none),
+        }
+    }
+
     pub fn timed(lines: Vec<(f64, String)>, venue_owned: bool, source: &str) -> Lyrics {
         let (times, lines): (Vec<_>, Vec<_>) = lines.into_iter().map(|(t, w)| (Some(t), w)).unzip();
         Lyrics { lines, times, venue_owned, source: source.into() }
@@ -37,7 +51,11 @@ static OFFSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\[offset:\s*
 
 /// `[mm:ss.xx] words` lines (several stamps on a repeated line), `[offset:±ms]` applied, tags skipped.
 pub fn parse_lrc(text: &str) -> Vec<(f64, String)> {
-    let mut lines: Vec<(f64, String)> = vec![];
+    lrc_lines(text).into_iter().filter_map(|(time, line)| time.map(|t| (t, line))).collect()
+}
+
+fn lrc_lines(text: &str) -> Vec<(Option<f64>, String)> {
+    let mut lines = vec![];
     let mut offset = 0.0;
     for raw in text.lines() {
         let mut rest = raw.trim();
@@ -58,11 +76,30 @@ pub fn parse_lrc(text: &str) -> Vec<(f64, String)> {
                 None => break,
             }
         }
-        lines.extend(stamps.into_iter().map(|s| (s, rest.trim().to_string())));
+        if stamps.is_empty() && !raw.trim().starts_with('[') && !rest.is_empty() {
+            lines.push((None, rest.to_string()));
+        }
+        lines.extend(stamps.into_iter().map(|s| (Some(s), rest.trim().to_string())));
     }
-    let mut out: Vec<(f64, String)> = lines.into_iter().map(|(t, w)| ((t + offset).max(0.0), w)).collect();
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out
+    for (stamp, _) in &mut lines {
+        *stamp = stamp.map(|t| (t + offset).max(0.0));
+    }
+    // Keep unstamped lines attached to the preceding stamped line when sorting repeats.
+    let mut previous = -1.0;
+    let mut keyed: Vec<_> = lines
+        .into_iter()
+        .map(|line| {
+            previous = line.0.unwrap_or(previous);
+            (previous, line)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keyed.into_iter().map(|(_, line)| line).collect()
+}
+
+pub(crate) fn from_lrc(text: &str, venue_owned: bool, source: &str) -> Lyrics {
+    let (times, lines) = lrc_lines(text).into_iter().unzip();
+    Lyrics { lines, times, venue_owned, source: source.into() }
 }
 
 /// Each `<p>`'s begin and text.
@@ -100,7 +137,7 @@ pub fn from_file(path: &Path) -> Result<Lyrics, String> {
     let content = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let suffix = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     Ok(match suffix.as_str() {
-        "lrc" => Lyrics::timed(parse_lrc(&content), true, "venue-lrc"),
+        "lrc" => from_lrc(&content, true, "venue-lrc"),
         "ttml" | "xml" => {
             let timed = parse_ttml_lines(&content).map_err(|e| format!("{}: {e}", path.display()))?;
             let (times, lines): (Vec<_>, Vec<_>) = timed.into_iter().unzip();
@@ -123,31 +160,44 @@ const SUFFIXES: [&str; 3] = ["lrc", "ttml", "txt"];
 
 /// The venue's file for the song, named as Velvet Display looks for it.
 pub fn from_folder(folder: &Path, title: Option<&str>, artist: Option<&str>, spotify_ids: &[String]) -> Option<Lyrics> {
-    let entries = std::fs::read_dir(folder).ok()?;
-    let files: Vec<_> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| SUFFIXES.contains(&e.to_string_lossy().to_lowercase().as_str())))
-        .collect();
-    let mut names: Vec<String> = spotify_ids.to_vec();
-    if let (Some(t), Some(a)) = (title.filter(|t| !t.is_empty()), artist.filter(|a| !a.is_empty())) {
-        names.push(format!("{a} - {t}"));
+    Folder::new(folder).lookup(title, artist, spotify_ids)
+}
+
+/// Index names once per sweep so checking local corrections doesn't rescan the directory per song.
+pub(crate) struct Folder(HashMap<String, PathBuf>);
+
+impl Folder {
+    pub fn new(folder: &Path) -> Self {
+        let mut files = HashMap::new();
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some(ext) = path.extension() else { continue };
+            let suffix = ext.to_string_lossy().to_lowercase();
+            if SUFFIXES.contains(&suffix.as_str()) {
+                let stem = normalized_name(&path.file_stem().unwrap().to_string_lossy());
+                files.insert(format!("{stem}.{suffix}"), path);
+            }
+        }
+        Self(files)
     }
-    if let Some(t) = title.filter(|t| !t.is_empty()) {
-        names.push(t.to_string());
-    }
-    for name in names.iter().map(|n| normalized_name(n)) {
-        // A timed file first: LRC, then TTML, then plain text.
-        for suffix in SUFFIXES {
-            for file in &files {
-                let ext = file.extension().unwrap().to_string_lossy().to_lowercase();
-                let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-                if ext == suffix && normalized_name(&stem) == name {
+
+    pub fn lookup(&self, title: Option<&str>, artist: Option<&str>, spotify_ids: &[String]) -> Option<Lyrics> {
+        let mut names: Vec<String> = spotify_ids.to_vec();
+        if let (Some(t), Some(a)) = (title.filter(|t| !t.is_empty()), artist.filter(|a| !a.is_empty())) {
+            names.push(format!("{a} - {t}"));
+        }
+        if let Some(t) = title.filter(|t| !t.is_empty()) {
+            names.push(t.to_string());
+        }
+        for name in names.iter().map(|n| normalized_name(n)) {
+            for suffix in SUFFIXES {
+                if let Some(file) = self.0.get(&format!("{name}.{suffix}")) {
                     return from_file(file).ok();
                 }
             }
         }
+        None
     }
-    None
 }
 
 /// Musixmatch's synced lyrics (`matcher.subtitle.get`), else its plain lyrics (`matcher.lyrics.get`), with the
@@ -180,9 +230,9 @@ fn from_musixmatch_at(
     let subtitle =
         body.as_ref().and_then(|b| b.pointer("/message/body/subtitle/subtitle_body")).and_then(Value::as_str);
     if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
-        let timed = parse_lrc(subtitle);
-        if !timed.is_empty() {
-            return Some(Lyrics::timed(timed, false, "musixmatch"));
+        let timed = from_lrc(subtitle, false, "musixmatch");
+        if timed.times.iter().any(Option::is_some) {
+            return Some(timed);
         }
     }
     let mut query = vec![("q_track", title.to_string()), ("apikey", key)];

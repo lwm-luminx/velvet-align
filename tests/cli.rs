@@ -77,3 +77,41 @@ fn a_dry_run_says_what_it_would_time() {
     assert_eq!(code, 0);
     assert!(out.contains("Would time: to time 1") && out.contains("to time: Some Singer - Placeholder Song"), "{out}");
 }
+
+#[test]
+fn quality_orders_existing_files_and_locates_bad_regions_without_models() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let save = |name: &str, lines: Value| {
+        let doc = json!({"format":"velvet-syllables/1", "recording":{"title":name}, "lines":lines});
+        std::fs::write(dir.path().join(format!("{name}.json")), doc.to_string()).unwrap();
+    };
+    let good = json!({"start":9.99,"syllables":[{"length":1}]});
+    let drift = json!({"start":10.0,"flag":"drift","syllables":[{"length":2}]});
+    let miss = json!({"start":41.0,"flag":"mismatch","syllables":[{"length":3}]});
+    save("empty", json!([{"syllables":[]}]));
+    save("threshold", json!([good, good, good, good, drift]));
+    save("poor", json!([good,{"syllables":[]},drift,miss]));
+    std::fs::write(dir.path().join("unrelated.json"), "{}").unwrap();
+    let (code, stdout, err) = run(&["--quality", dir.path().to_str().unwrap()], dir.path());
+    assert_eq!(code, 0, "{err}");
+    let report: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report.len(), 3);
+    assert_eq!(report[0]["title"], "poor");
+    assert_eq!(report[0]["qualityScore"], 33.333);
+    assert_eq!(report[0]["poorQuality"], true);
+    assert_eq!(report[0]["flaggedLines"], 2);
+    assert_eq!(
+        report[0]["qualityTimeline"],
+        json!([
+            {"start":0,"end":10,"score":100.0,"lines":1},
+            {"start":10,"end":20,"score":0.0,"lines":1,"drift":1,"mismatch":0,"flagged":[2]},
+            {"start":40,"end":50,"score":0.0,"lines":1,"drift":0,"mismatch":1,"flagged":[3]}
+        ])
+    );
+    assert_eq!(report[1]["qualityScore"], 80.0);
+    assert_eq!(report[1]["poorQuality"], false);
+    assert_eq!(report[2]["qualityScore"], Value::Null);
+    assert_eq!(report[2]["poorQuality"], Value::Null);
+    assert_eq!(report[2]["qualityTimeline"], json!([]));
+}

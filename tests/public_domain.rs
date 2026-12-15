@@ -195,10 +195,8 @@ fn line_timing_a_little_early_still_finds_each_line() {
     }
 }
 
-/// Known: with line timing later than the singing, a line's window runs past the next line's first letters, and its
-/// last letter can land on the same letter there. Run with --ignored to see it.
+/// The last letter must not jump to the same letter in the next line when the stamps are late.
 #[test]
-#[ignore]
 fn line_timing_a_little_late_keeps_each_line_out_of_the_next() {
     for (song, lines) in fetched() {
         let Some((found, ends, starts)) = windowed(&lines, 0.3) else { continue };
