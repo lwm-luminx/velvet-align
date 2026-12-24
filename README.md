@@ -215,7 +215,7 @@ velvet-align's own code is MIT. It bundles no models, audio or lyrics. Its Rust 
 | --- | --- | --- |
 | Symphonia | decoding audio | MPL-2.0 (file-level copyleft: changes to its own files stay MPL; linking is fine) |
 | ONNX Runtime (loaded at run time, not linked) | running the models | MIT |
-| Demucs `htdemucs` weights (downloaded, not bundled) | the vocal stem | MIT |
+| Demucs `htdemucs` weights (downloaded, not bundled) | the vocal stem | Not clear. Demucs's code is MIT, but its README says the weights were trained on MUSDB HQ, which holds research-only tracks, and 800 more songs. See [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md). `--no-separate` runs without them |
 | `facebook/wav2vec2-large-robust-ft-libri-960h` weights (downloaded, not bundled) | letter probabilities | Apache-2.0 |
 | Chromaprint `fpcalc` (Homebrew, run as a separate program) | the recording's fingerprint | LGPL-2.1 |
 | Chromaprint's MIT-licensed parts (chroma, filters, classifiers, compressor), ported to Rust in `src/chromaprint.rs` | the in-process fingerprint (`velvet_align_fingerprint`) | MIT, Copyright (C) 2010-2016 Lukas Lalinsky (notice in `LICENSE`); its LGPL resampler is not ported |
